@@ -1,120 +1,344 @@
 components:
   model-adapter://fastsim/configured-sdk:
     releases:
-      0.1.0: {manifest: ../evaluation/catalog/configured-sdk-0.1.0.yaml, sha256: b69b5a64cf9e8aa1749889a9e1123df6ac88c570e7ae9105b80e6bcde3e31e1b}
-      0.1.1: {manifest: ../evaluation/catalog/configured-sdk-0.1.1.yaml, sha256: 72585d13ac00f5ccdb6f5fbe8ffc4af7901fddfe1ee4a0324c53d599d5d85dbc}
-      0.1.10: {manifest: ../evaluation/catalog/configured-sdk-0.1.10.yaml, sha256: de600cc8a87d161dac0ecab0ef2346826f59149e5c9810bbaa44712d4c86a5d4}
-      0.1.11: {manifest: ../evaluation/catalog/configured-sdk-0.1.11.yaml, sha256: b388e0ebd2792f51c180dcf7193b9207c48a49c2ccd05fab2c6251786a016e59}
-      0.1.12: {manifest: ../evaluation/catalog/configured-sdk-0.1.12.yaml, sha256: 7690749d2ee1d8a5b29b3c3ae03f57209c2f1bfd36680c6d486c1a34387e6ec2}
-      0.1.13: {manifest: ../evaluation/catalog/configured-sdk-0.1.13.yaml, sha256: 8869ce7bf2e3d897e8edc585462903375f9bed9014f59cba880c22dd35cf66f2}
-      0.1.14: {manifest: ../evaluation/catalog/configured-sdk-0.1.14.yaml, sha256: e236e004ee8620425bb5c6d701e2d2466a85c25d8c7c90d879fa8541d7873b1d}
-      0.1.15: {manifest: ../evaluation/catalog/configured-sdk-0.1.15.yaml, sha256: cb075933528ec8b30faf260d83b173286e5f262c0d80bea3803499baa05d0353}
-      0.1.16: {manifest: ../evaluation/catalog/configured-sdk-0.1.16.yaml, sha256: 6356180c0e019ad263f279f6a7f9eebd0295658531c8099f71828117aa2299a4}
-      0.1.17: {manifest: ../evaluation/catalog/configured-sdk.yaml, sha256: 59b43c6aff36077e530cffd19eb07b61cd19baf252a8755b581fbe39ed28dd79}
-      0.1.2: {manifest: ../evaluation/catalog/configured-sdk-0.1.2.yaml, sha256: 50d7cf4dbf9aad7ec9206b34468439511e10e211951f13892668b58339f369a3}
-      0.1.3: {manifest: ../evaluation/catalog/configured-sdk-0.1.3.yaml, sha256: 4f96e2661e107974fb0812ddf81ddc0a9987fa56863861b6101c230295d1363d}
-      0.1.4: {manifest: ../evaluation/catalog/configured-sdk-0.1.4.yaml, sha256: a020fb7750d91337f10f68aa3dd9da8ffcad6ed26aaa7773a71fefb7b65e6293}
-      0.1.5: {manifest: ../evaluation/catalog/configured-sdk-0.1.5.yaml, sha256: db1a56c32ffb6e16cd63ec6c3ba5bd3126ec18d2b2ce3409423691df50638325}
-      0.1.6: {manifest: ../evaluation/catalog/configured-sdk-0.1.6.yaml, sha256: eb0575cb058a086b135c9901de2afa6002d0f9f862eec552e240d7ab54ed9b6e}
-      0.1.7: {manifest: ../evaluation/catalog/configured-sdk-0.1.7.yaml, sha256: 9f0566d3ba6ed0cc1b76b736b1bb70334a216a72c8aaa23865f33ac33b68dde0}
-      0.1.8: {manifest: ../evaluation/catalog/configured-sdk-0.1.8.yaml, sha256: 0bb22aabf36c3e7febda6b899c90643f42b9cc924b97eaad4b7573afc5348760}
-      0.1.9: {manifest: ../evaluation/catalog/configured-sdk-0.1.9.yaml, sha256: 8c29d21fd41ec45c7d10ad7b403d29feb1c1047da5540f9f1d0e0bd5e357889d}
-    stable: 0.1.17
+      0.1.0:
+        manifest: ../evaluation/catalog/configured-sdk-0.1.0.yaml
+        sha256: b69b5a64cf9e8aa1749889a9e1123df6ac88c570e7ae9105b80e6bcde3e31e1b
+      0.1.1:
+        manifest: ../evaluation/catalog/configured-sdk-0.1.1.yaml
+        sha256: 72585d13ac00f5ccdb6f5fbe8ffc4af7901fddfe1ee4a0324c53d599d5d85dbc
+      0.1.10:
+        manifest: ../evaluation/catalog/configured-sdk-0.1.10.yaml
+        sha256: de600cc8a87d161dac0ecab0ef2346826f59149e5c9810bbaa44712d4c86a5d4
+      0.1.11:
+        manifest: ../evaluation/catalog/configured-sdk-0.1.11.yaml
+        sha256: b388e0ebd2792f51c180dcf7193b9207c48a49c2ccd05fab2c6251786a016e59
+      0.1.12:
+        manifest: ../evaluation/catalog/configured-sdk-0.1.12.yaml
+        sha256: 7690749d2ee1d8a5b29b3c3ae03f57209c2f1bfd36680c6d486c1a34387e6ec2
+      0.1.13:
+        manifest: ../evaluation/catalog/configured-sdk-0.1.13.yaml
+        sha256: 8869ce7bf2e3d897e8edc585462903375f9bed9014f59cba880c22dd35cf66f2
+      0.1.14:
+        manifest: ../evaluation/catalog/configured-sdk-0.1.14.yaml
+        sha256: e236e004ee8620425bb5c6d701e2d2466a85c25d8c7c90d879fa8541d7873b1d
+      0.1.15:
+        manifest: ../evaluation/catalog/configured-sdk-0.1.15.yaml
+        sha256: cb075933528ec8b30faf260d83b173286e5f262c0d80bea3803499baa05d0353
+      0.1.16:
+        manifest: ../evaluation/catalog/configured-sdk-0.1.16.yaml
+        sha256: 6356180c0e019ad263f279f6a7f9eebd0295658531c8099f71828117aa2299a4
+      0.1.17:
+        manifest: ../evaluation/catalog/configured-sdk-0.1.17.yaml
+        sha256: 59b43c6aff36077e530cffd19eb07b61cd19baf252a8755b581fbe39ed28dd79
+      0.1.2:
+        manifest: ../evaluation/catalog/configured-sdk-0.1.2.yaml
+        sha256: 50d7cf4dbf9aad7ec9206b34468439511e10e211951f13892668b58339f369a3
+      0.1.3:
+        manifest: ../evaluation/catalog/configured-sdk-0.1.3.yaml
+        sha256: 4f96e2661e107974fb0812ddf81ddc0a9987fa56863861b6101c230295d1363d
+      0.1.4:
+        manifest: ../evaluation/catalog/configured-sdk-0.1.4.yaml
+        sha256: a020fb7750d91337f10f68aa3dd9da8ffcad6ed26aaa7773a71fefb7b65e6293
+      0.1.5:
+        manifest: ../evaluation/catalog/configured-sdk-0.1.5.yaml
+        sha256: db1a56c32ffb6e16cd63ec6c3ba5bd3126ec18d2b2ce3409423691df50638325
+      0.1.6:
+        manifest: ../evaluation/catalog/configured-sdk-0.1.6.yaml
+        sha256: eb0575cb058a086b135c9901de2afa6002d0f9f862eec552e240d7ab54ed9b6e
+      0.1.7:
+        manifest: ../evaluation/catalog/configured-sdk-0.1.7.yaml
+        sha256: 9f0566d3ba6ed0cc1b76b736b1bb70334a216a72c8aaa23865f33ac33b68dde0
+      0.1.8:
+        manifest: ../evaluation/catalog/configured-sdk-0.1.8.yaml
+        sha256: 0bb22aabf36c3e7febda6b899c90643f42b9cc924b97eaad4b7573afc5348760
+      0.1.9:
+        manifest: ../evaluation/catalog/configured-sdk-0.1.9.yaml
+        sha256: 8c29d21fd41ec45c7d10ad7b403d29feb1c1047da5540f9f1d0e0bd5e357889d
+      0.1.18:
+        manifest: ../evaluation/catalog/configured-sdk.yaml
+        sha256: 87e504b113a527b5992ec052c38252d32f85376c2f875c858edec7c5b4a6033b
+    stable: 0.1.18
   plugin://fastsim/button-fluid-environment:
     releases:
-      0.1.34: {manifest: button-fluid-environment-0.1.34.yaml, sha256: ae39ab66d94a7ac27ac28c30780a293f4995dd0664f9635956b8ca7776d6510b}
-      0.1.35: {manifest: button-fluid-environment-0.1.35.yaml, sha256: 6e4f801d4312c4df3f9193a8bb472df40d6ff1ff43db296316895670db4dccad}
-      0.1.36: {manifest: button-fluid-environment-0.1.36.yaml, sha256: 348451e4a03082fbcbbb697cfd2a13c16568c30c2e468af2a932070a67186064}
-      0.1.37: {manifest: button-fluid-environment-0.1.37.yaml, sha256: 88381190c5ddf44baace0f37a3452e9058f1c873d17308bfebb7d7f63945db72}
-      0.1.38: {manifest: button-fluid-environment-0.1.38.yaml, sha256: 28e082421c7ae33a5ce7e23d19d814aaa822c666d30ba8883f4d9d219ed235b7}
-      0.1.39: {manifest: button-fluid-environment-0.1.39.yaml, sha256: cda8152b3526d633c56110ed5acfc3632d2d3dd76b135c7353c174618846ee0c}
-      0.1.40: {manifest: button-fluid-environment-0.1.40.yaml, sha256: 2dde01fd59dca98da5cd941dd1aa93554c104ae3c67f47ac7a676a9a5ff9aaa6}
-      0.1.41: {manifest: button-fluid-environment-0.1.41.yaml, sha256: 242082aed6b408ab0213927b0dec31e4ba9c178f593fcd4bce9c4cedaccbca3c}
-      0.1.42: {manifest: button-fluid-environment-0.1.42.yaml, sha256: 645ceb1bde7f8e7d75a6a8328549d477ec7549e42f0d41a8300f2ecdea8b284a}
-      0.1.43: {manifest: button-fluid-environment-0.1.43.yaml, sha256: fc226a8927edec163f365c66765a1f1cae79c6e472f0ee09ccffc5e0550db4f9}
-      0.1.44: {manifest: button-fluid-environment-0.1.44.yaml, sha256: ed2fc64b4ff0efa429c007f87f2cd5406cd2802367bfac144578d3f2be08d505}
-      0.1.45: {manifest: button-fluid-environment-0.1.45.yaml, sha256: 38d4570355e76740c4a6a442c4d9181bcd58c708bee957e9bce88ecbbc0566e2}
-      0.1.46: {manifest: button-fluid-environment.yaml, sha256: ab2a3d93fb3232dd19dc9701ee269d0d9db8f2e5f945ca4d885b749b69f07f6e}
-    stable: 0.1.46
+      0.1.34:
+        manifest: button-fluid-environment-0.1.34.yaml
+        sha256: ae39ab66d94a7ac27ac28c30780a293f4995dd0664f9635956b8ca7776d6510b
+      0.1.35:
+        manifest: button-fluid-environment-0.1.35.yaml
+        sha256: 6e4f801d4312c4df3f9193a8bb472df40d6ff1ff43db296316895670db4dccad
+      0.1.36:
+        manifest: button-fluid-environment-0.1.36.yaml
+        sha256: 348451e4a03082fbcbbb697cfd2a13c16568c30c2e468af2a932070a67186064
+      0.1.37:
+        manifest: button-fluid-environment-0.1.37.yaml
+        sha256: 88381190c5ddf44baace0f37a3452e9058f1c873d17308bfebb7d7f63945db72
+      0.1.38:
+        manifest: button-fluid-environment-0.1.38.yaml
+        sha256: 28e082421c7ae33a5ce7e23d19d814aaa822c666d30ba8883f4d9d219ed235b7
+      0.1.39:
+        manifest: button-fluid-environment-0.1.39.yaml
+        sha256: cda8152b3526d633c56110ed5acfc3632d2d3dd76b135c7353c174618846ee0c
+      0.1.40:
+        manifest: button-fluid-environment-0.1.40.yaml
+        sha256: 2dde01fd59dca98da5cd941dd1aa93554c104ae3c67f47ac7a676a9a5ff9aaa6
+      0.1.41:
+        manifest: button-fluid-environment-0.1.41.yaml
+        sha256: 242082aed6b408ab0213927b0dec31e4ba9c178f593fcd4bce9c4cedaccbca3c
+      0.1.42:
+        manifest: button-fluid-environment-0.1.42.yaml
+        sha256: 645ceb1bde7f8e7d75a6a8328549d477ec7549e42f0d41a8300f2ecdea8b284a
+      0.1.43:
+        manifest: button-fluid-environment-0.1.43.yaml
+        sha256: fc226a8927edec163f365c66765a1f1cae79c6e472f0ee09ccffc5e0550db4f9
+      0.1.44:
+        manifest: button-fluid-environment-0.1.44.yaml
+        sha256: ed2fc64b4ff0efa429c007f87f2cd5406cd2802367bfac144578d3f2be08d505
+      0.1.45:
+        manifest: button-fluid-environment-0.1.45.yaml
+        sha256: 38d4570355e76740c4a6a442c4d9181bcd58c708bee957e9bce88ecbbc0566e2
+      0.1.46:
+        manifest: button-fluid-environment-0.1.46.yaml
+        sha256: ab2a3d93fb3232dd19dc9701ee269d0d9db8f2e5f945ca4d885b749b69f07f6e
+      0.1.47:
+        manifest: button-fluid-environment.yaml
+        sha256: 6e7d33c8afa7c9cd8d979ab22a3f5539dd6b72509fc4eab70a55ffd87137be41
+    stable: 0.1.47
   plugin://fastsim/mission:
     releases:
-      0.1.10: {manifest: mission-0.1.10.yaml, sha256: dc403664ee5bb33eb5947240e37de4118e93a173d3cc355d2fc5d49ae2f98d6d}
-      0.1.11: {manifest: mission-0.1.11.yaml, sha256: cebfea7e33ae13c60f72b4bfe5fc118bf35e0065c6c7420fd2ad6f804e5b3eff}
-      0.1.12: {manifest: mission-0.1.12.yaml, sha256: b8ea589c2cd17388eef37064e798cab4461e4f60471e1edfcd2e816b182a0d8a}
-      0.1.13: {manifest: mission-0.1.13.yaml, sha256: a1d076dbddff0db1411acdade194e4758e2a78fd6f9ec6673985b937282f319c}
-      0.1.14: {manifest: mission-0.1.14.yaml, sha256: 0383f2e57c38914ae977685e551dc3a95e4fd7c7321342fdf62efa6c9039b8b3}
-      0.1.15: {manifest: mission-0.1.15.yaml, sha256: 2488a7cb0f69e3a204d95308a44a680e1732fbd4b09773691f529037b4b45c27}
-      0.1.16: {manifest: mission-0.1.16.yaml, sha256: 68b6127a06ddbcb4aeaf98074bf70a8804705c9371e3f89e1d785ddcabd62b97}
-      0.1.17: {manifest: mission-0.1.17.yaml, sha256: 89c4c8c16d099b0ffeb004f70cf966bdf6df0cb0f4c6c1e3de89cea91632ce3f}
-      0.1.18: {manifest: mission-0.1.18.yaml, sha256: f4b9656ec965dc9f89aec31e2f78bd9b68d77f8def9139fe6195270d45f13d0d}
-      0.1.19: {manifest: mission-0.1.19.yaml, sha256: edd4437b1862d75bf4bd5bc257e36376d7baa5c3b1d1d974a375173635d55a76}
-      0.1.2: {manifest: mission-0.1.2.yaml, sha256: 8b09e8b5458ecaa4bd0e3f18a290d3efb229bf34fab12ed1cced2198d355f673}
-      0.1.20: {manifest: mission-0.1.20.yaml, sha256: 1cc513184108a119656902b59d7fc1a9e496d42569bfa3e30b2a70e4ce7eb44f}
-      0.1.21: {manifest: mission-0.1.21.yaml, sha256: 46ad3a4a1c319c7aec3d12b4e45a393a132ccae39a1d1fe3320ba469a7fc147b}
-      0.1.22: {manifest: mission-0.1.22.yaml, sha256: 78b967ffbeced69758f2cc2339b6d88dda8f6851ef0d2deff624dbb3dad555e6}
-      0.1.23: {manifest: mission-0.1.23.yaml, sha256: 854dd45e4e6e6af7341be8e26ac40b17d6211874baba079e1cf56214673c519a}
-      0.1.24: {manifest: mission-0.1.24.yaml, sha256: ca7afd13778a86f3f32d80eaeb78b491167f3f859a704e9f4ac5ce564d35c1d5}
-      0.1.25: {manifest: mission-0.1.25.yaml, sha256: 09dcd2b0cf620d8c9e6fd6850b75c71a22f5e7250c82516987ccd8f3a58da976}
-      0.1.26: {manifest: mission-0.1.26.yaml, sha256: a62267f32f244425c9c2988d2788bbbb1c7399131b25c72b0622b723d292d0b5}
-      0.1.27: {manifest: mission-0.1.27.yaml, sha256: b06475b0eeab62dd46b1e016be96f0471d5195c836db003cb2d25b821ef34f4b}
-      0.1.28: {manifest: mission-0.1.28.yaml, sha256: 4bb5e4b7b079deb1103636bd8bf6eec1a81afa9d19afa3cd2f4b363b3d26eecf}
-      0.1.29: {manifest: mission-0.1.29.yaml, sha256: e8a3396eb8f6b919d3889cba229a6fea0dee8408be8eb6dd4461e19a06607f2a}
-      0.1.3: {manifest: mission-0.1.3.yaml, sha256: c3c895ca1a40c32d1a51dc0f634262254316e3cb77d2a1d40283ee5b8c5f0902}
-      0.1.30: {manifest: mission-0.1.30.yaml, sha256: b677df3bc112c676816a41be603521f4162cef336d69908615f4ade3884dda7d}
-      0.1.31: {manifest: mission-0.1.31.yaml, sha256: d56b1ad2024cf0433b72689b29e9b8b63a77ab0cc2de77e9048039c859534c13}
-      0.1.32: {manifest: mission-0.1.32.yaml, sha256: cfc76731c9e5330405562a93fb50aa12d13cbb23af92b0af46de765ee31271f2}
-      0.1.33: {manifest: mission-0.1.33.yaml, sha256: 16fea7f10d077ee8eac2621001297717d090c9648676db227ad266d3750ed3c8}
-      0.1.34: {manifest: mission-0.1.34.yaml, sha256: e846e53e26dd7614e44ff27883498ada76febc5d3ad354f4e33107851892aa02}
-      0.1.35: {manifest: mission-0.1.35.yaml, sha256: d0f8b47d378071a5010aa0ed051db5d545c6ba28c696eb3ed7c840d3fc87297b}
-      0.1.36: {manifest: mission-0.1.36.yaml, sha256: 164b1c3e7f36a80b3cb03acee2aa8c3404a6ed1602725dc50091a2a2ea5ac117}
-      0.1.37: {manifest: mission-0.1.37.yaml, sha256: 3dbe452641afed9f4e8b79216ddb277a30c630a7db954cdeb700cf77d21039a8}
-      0.1.38: {manifest: mission-0.1.38.yaml, sha256: 1496baab5883a3700e75418985105064cfd28a0215a29b4c87262570b90df3de}
-      0.1.39: {manifest: mission-0.1.39.yaml, sha256: 8c9a1f6499a18c838f477b188623cb62ad4e147b8c708fe53781f2ac38de9d58}
-      0.1.4: {manifest: mission-0.1.4.yaml, sha256: 82501a10e1ac115954a3e6fc0181ce3d997d3092ac113cb2a0d1c84743cd534b}
-      0.1.40: {manifest: mission-0.1.40.yaml, sha256: 03c3cdf761944fbef93ea598e221b9c4f8ca853473ee2004087d715fc1392cc7}
-      0.1.41: {manifest: mission-0.1.41.yaml, sha256: 7bcd0ca8d7d4381c21d2a8e9baf28ace3cc9542ae5391814a384019bb270ea63}
-      0.1.42: {manifest: mission-0.1.42.yaml, sha256: 3e9b6f5391144cec1b591caf93c7f57635276185e622ac90f5b96e99b3629cfb}
-      0.1.43: {manifest: mission-0.1.43.yaml, sha256: bb0b34b4d41353af3ae7e2fa64e1569fc245f142acb71c2869638d526ecb74eb}
-      0.1.44: {manifest: mission-0.1.44.yaml, sha256: 498eba1a772f2066cb307d4515faf1679908709f09faba87115315f53cd2df62}
-      0.1.45: {manifest: mission-0.1.45.yaml, sha256: b09f98c45c0c3233cc3be3aa10e7a858f6a4226fd68c10d8fc30bfb1916c70b0}
-      0.1.46: {manifest: mission.yaml, sha256: 86f8e8e57d8068813605610323f432a9f0df298e2717d89c1e6613a6d5281255}
-      0.1.5: {manifest: mission-0.1.5.yaml, sha256: c43f9f58cf21eb9db49cab8ac0775bbc3606684f0e3491f17695f6ae11d164d0}
-      0.1.6: {manifest: mission-0.1.6.yaml, sha256: d8934d12593db74e84ceeee6753a858b263f908571c2bdc0338cc1ab3362ef00}
-      0.1.7: {manifest: mission-0.1.7.yaml, sha256: 91ea3473190074a361e827b28121e32c0b9150fbcd09b52661675482d94752b0}
-      0.1.8: {manifest: mission-0.1.8.yaml, sha256: 64f6071b7f80f0e4c209532528c1ce8de2b313a8a0f6599c4c0aaa8f77960a9c}
-      0.1.9: {manifest: mission-0.1.9.yaml, sha256: 933fd613304feafcbc7dd28dc1001627b2453c5100a8df5b4ffc7ea600531c45}
-    stable: 0.1.46
+      0.1.10:
+        manifest: mission-0.1.10.yaml
+        sha256: dc403664ee5bb33eb5947240e37de4118e93a173d3cc355d2fc5d49ae2f98d6d
+      0.1.11:
+        manifest: mission-0.1.11.yaml
+        sha256: cebfea7e33ae13c60f72b4bfe5fc118bf35e0065c6c7420fd2ad6f804e5b3eff
+      0.1.12:
+        manifest: mission-0.1.12.yaml
+        sha256: b8ea589c2cd17388eef37064e798cab4461e4f60471e1edfcd2e816b182a0d8a
+      0.1.13:
+        manifest: mission-0.1.13.yaml
+        sha256: a1d076dbddff0db1411acdade194e4758e2a78fd6f9ec6673985b937282f319c
+      0.1.14:
+        manifest: mission-0.1.14.yaml
+        sha256: 0383f2e57c38914ae977685e551dc3a95e4fd7c7321342fdf62efa6c9039b8b3
+      0.1.15:
+        manifest: mission-0.1.15.yaml
+        sha256: 2488a7cb0f69e3a204d95308a44a680e1732fbd4b09773691f529037b4b45c27
+      0.1.16:
+        manifest: mission-0.1.16.yaml
+        sha256: 68b6127a06ddbcb4aeaf98074bf70a8804705c9371e3f89e1d785ddcabd62b97
+      0.1.17:
+        manifest: mission-0.1.17.yaml
+        sha256: 89c4c8c16d099b0ffeb004f70cf966bdf6df0cb0f4c6c1e3de89cea91632ce3f
+      0.1.18:
+        manifest: mission-0.1.18.yaml
+        sha256: f4b9656ec965dc9f89aec31e2f78bd9b68d77f8def9139fe6195270d45f13d0d
+      0.1.19:
+        manifest: mission-0.1.19.yaml
+        sha256: edd4437b1862d75bf4bd5bc257e36376d7baa5c3b1d1d974a375173635d55a76
+      0.1.2:
+        manifest: mission-0.1.2.yaml
+        sha256: 8b09e8b5458ecaa4bd0e3f18a290d3efb229bf34fab12ed1cced2198d355f673
+      0.1.20:
+        manifest: mission-0.1.20.yaml
+        sha256: 1cc513184108a119656902b59d7fc1a9e496d42569bfa3e30b2a70e4ce7eb44f
+      0.1.21:
+        manifest: mission-0.1.21.yaml
+        sha256: 46ad3a4a1c319c7aec3d12b4e45a393a132ccae39a1d1fe3320ba469a7fc147b
+      0.1.22:
+        manifest: mission-0.1.22.yaml
+        sha256: 78b967ffbeced69758f2cc2339b6d88dda8f6851ef0d2deff624dbb3dad555e6
+      0.1.23:
+        manifest: mission-0.1.23.yaml
+        sha256: 854dd45e4e6e6af7341be8e26ac40b17d6211874baba079e1cf56214673c519a
+      0.1.24:
+        manifest: mission-0.1.24.yaml
+        sha256: ca7afd13778a86f3f32d80eaeb78b491167f3f859a704e9f4ac5ce564d35c1d5
+      0.1.25:
+        manifest: mission-0.1.25.yaml
+        sha256: 09dcd2b0cf620d8c9e6fd6850b75c71a22f5e7250c82516987ccd8f3a58da976
+      0.1.26:
+        manifest: mission-0.1.26.yaml
+        sha256: a62267f32f244425c9c2988d2788bbbb1c7399131b25c72b0622b723d292d0b5
+      0.1.27:
+        manifest: mission-0.1.27.yaml
+        sha256: b06475b0eeab62dd46b1e016be96f0471d5195c836db003cb2d25b821ef34f4b
+      0.1.28:
+        manifest: mission-0.1.28.yaml
+        sha256: 4bb5e4b7b079deb1103636bd8bf6eec1a81afa9d19afa3cd2f4b363b3d26eecf
+      0.1.29:
+        manifest: mission-0.1.29.yaml
+        sha256: e8a3396eb8f6b919d3889cba229a6fea0dee8408be8eb6dd4461e19a06607f2a
+      0.1.3:
+        manifest: mission-0.1.3.yaml
+        sha256: c3c895ca1a40c32d1a51dc0f634262254316e3cb77d2a1d40283ee5b8c5f0902
+      0.1.30:
+        manifest: mission-0.1.30.yaml
+        sha256: b677df3bc112c676816a41be603521f4162cef336d69908615f4ade3884dda7d
+      0.1.31:
+        manifest: mission-0.1.31.yaml
+        sha256: d56b1ad2024cf0433b72689b29e9b8b63a77ab0cc2de77e9048039c859534c13
+      0.1.32:
+        manifest: mission-0.1.32.yaml
+        sha256: cfc76731c9e5330405562a93fb50aa12d13cbb23af92b0af46de765ee31271f2
+      0.1.33:
+        manifest: mission-0.1.33.yaml
+        sha256: 16fea7f10d077ee8eac2621001297717d090c9648676db227ad266d3750ed3c8
+      0.1.34:
+        manifest: mission-0.1.34.yaml
+        sha256: e846e53e26dd7614e44ff27883498ada76febc5d3ad354f4e33107851892aa02
+      0.1.35:
+        manifest: mission-0.1.35.yaml
+        sha256: d0f8b47d378071a5010aa0ed051db5d545c6ba28c696eb3ed7c840d3fc87297b
+      0.1.36:
+        manifest: mission-0.1.36.yaml
+        sha256: 164b1c3e7f36a80b3cb03acee2aa8c3404a6ed1602725dc50091a2a2ea5ac117
+      0.1.37:
+        manifest: mission-0.1.37.yaml
+        sha256: 3dbe452641afed9f4e8b79216ddb277a30c630a7db954cdeb700cf77d21039a8
+      0.1.38:
+        manifest: mission-0.1.38.yaml
+        sha256: 1496baab5883a3700e75418985105064cfd28a0215a29b4c87262570b90df3de
+      0.1.39:
+        manifest: mission-0.1.39.yaml
+        sha256: 8c9a1f6499a18c838f477b188623cb62ad4e147b8c708fe53781f2ac38de9d58
+      0.1.4:
+        manifest: mission-0.1.4.yaml
+        sha256: 82501a10e1ac115954a3e6fc0181ce3d997d3092ac113cb2a0d1c84743cd534b
+      0.1.40:
+        manifest: mission-0.1.40.yaml
+        sha256: 03c3cdf761944fbef93ea598e221b9c4f8ca853473ee2004087d715fc1392cc7
+      0.1.41:
+        manifest: mission-0.1.41.yaml
+        sha256: 7bcd0ca8d7d4381c21d2a8e9baf28ace3cc9542ae5391814a384019bb270ea63
+      0.1.42:
+        manifest: mission-0.1.42.yaml
+        sha256: 3e9b6f5391144cec1b591caf93c7f57635276185e622ac90f5b96e99b3629cfb
+      0.1.43:
+        manifest: mission-0.1.43.yaml
+        sha256: bb0b34b4d41353af3ae7e2fa64e1569fc245f142acb71c2869638d526ecb74eb
+      0.1.44:
+        manifest: mission-0.1.44.yaml
+        sha256: 498eba1a772f2066cb307d4515faf1679908709f09faba87115315f53cd2df62
+      0.1.45:
+        manifest: mission-0.1.45.yaml
+        sha256: b09f98c45c0c3233cc3be3aa10e7a858f6a4226fd68c10d8fc30bfb1916c70b0
+      0.1.46:
+        manifest: mission-0.1.46.yaml
+        sha256: 86f8e8e57d8068813605610323f432a9f0df298e2717d89c1e6613a6d5281255
+      0.1.5:
+        manifest: mission-0.1.5.yaml
+        sha256: c43f9f58cf21eb9db49cab8ac0775bbc3606684f0e3491f17695f6ae11d164d0
+      0.1.6:
+        manifest: mission-0.1.6.yaml
+        sha256: d8934d12593db74e84ceeee6753a858b263f908571c2bdc0338cc1ab3362ef00
+      0.1.7:
+        manifest: mission-0.1.7.yaml
+        sha256: 91ea3473190074a361e827b28121e32c0b9150fbcd09b52661675482d94752b0
+      0.1.8:
+        manifest: mission-0.1.8.yaml
+        sha256: 64f6071b7f80f0e4c209532528c1ce8de2b313a8a0f6599c4c0aaa8f77960a9c
+      0.1.9:
+        manifest: mission-0.1.9.yaml
+        sha256: 933fd613304feafcbc7dd28dc1001627b2453c5100a8df5b4ffc7ea600531c45
+      0.1.47:
+        manifest: mission.yaml
+        sha256: e428f6d8e9df9d8d5f8c203cc622f9ab97a338996677c067cbc1e803443ae670
+    stable: 0.1.47
   plugin://fastsim/mission-evaluation:
     releases:
-      0.1.17: {manifest: mission-evaluation-0.1.17.yaml, sha256: 51c48958f70d4936ad4e9fc624f0c43106cc903f9478dbdfd89d5d043c0a856f}
-      0.1.18: {manifest: mission-evaluation-0.1.18.yaml, sha256: f8f2bf4e26f5167dd8f305d08bfabc0e0dde58fcfdf9d6abc7b5213c9ddb91aa}
-      0.1.19: {manifest: mission-evaluation-0.1.19.yaml, sha256: c8e97e4c5410ba2e1cb967670d1b0532b833bf67ba663078cd7cf6aa7808094a}
-      0.1.20: {manifest: mission-evaluation-0.1.20.yaml, sha256: 181675c9b7464451a7deaa70a36e538adabeeefb67ddb969346deceda1d96ddf}
-      0.1.21: {manifest: mission-evaluation-0.1.21.yaml, sha256: 61c207fc22d72e594e407538b799f3c0d5cd586f6207e9d226226ad1e973eb8d}
-      0.1.22: {manifest: mission-evaluation-0.1.22.yaml, sha256: 41a24ea6fa98d329547e5db519a20662c6553c5982187d3764447b2dec00d292}
-      0.1.23: {manifest: mission-evaluation-0.1.23.yaml, sha256: 0797c4906c090ced098335faff56a657906da38f9da99fb55a5d3de2afe3edd9}
-      0.1.24: {manifest: mission-evaluation-0.1.24.yaml, sha256: c562b714cf62705a1631b84cf6d77b511e8334d45f94d3f9c9442e016a3c3475}
-      0.1.25: {manifest: mission-evaluation-0.1.25.yaml, sha256: 1b5500ef79e42b2d112a886fc60b4e26f1ea95f53284b17c57bb43e9cd5b0f5b}
-      0.1.26: {manifest: mission-evaluation-0.1.26.yaml, sha256: 97424e4d00abe7b589c8df2c09dfe9a1cd8d1f005ef52e96dccb4cf9ef936d98}
-      0.1.27: {manifest: mission-evaluation-0.1.27.yaml, sha256: 5a2d0f982b5ee440bec5d0e47db31e16ee077b8f1c1f1560f8980b4da8b76ccf}
-      0.1.28: {manifest: mission-evaluation-0.1.28.yaml, sha256: 091434eba05c14a2f495b4a0c2aa122dd7d6bd979893ea9cd52877240c181528}
-      0.1.29: {manifest: mission-evaluation-0.1.29.yaml, sha256: 57a940d2f7de44b671b1bafe8e3f1fb51a30d8ac9c4dbae7ba69986819ecb1eb}
-      0.1.30: {manifest: mission-evaluation-0.1.30.yaml, sha256: 34d975675f85f60c83675b1cef9db83a6c59cd32621a629a3e75b31fe624a91b}
-      0.1.31: {manifest: mission-evaluation-0.1.31.yaml, sha256: acee8f051927c14ceb8cdc8faf97547f28bf650e3dd295d3301b67a7c65255e0}
-      0.1.32: {manifest: mission-evaluation-0.1.32.yaml, sha256: 4536533e808abdaee7661e5b808907efddacb6bd069362497e965e7bff2fee1c}
-      0.1.33: {manifest: mission-evaluation-0.1.33.yaml, sha256: aecc443266d002ad9cd243705834015cffc61f143741fe47207c0177efae35d8}
-      0.1.34: {manifest: mission-evaluation-0.1.34.yaml, sha256: e8e723d6a42b18525af465426b972bb98c913a9dd25268d42ca7e8b6e8ad0fe3}
-      0.1.35: {manifest: mission-evaluation-0.1.35.yaml, sha256: 7db5f4ea64942692c46eb87b6bd67d5f8f0a7b8b5a17457e0ad9ba1926d552b2}
-      0.1.36: {manifest: mission-evaluation-0.1.36.yaml, sha256: 589d6d370429c3859e5e4290776a8836461653708a3d36801efde4d6ec24508f}
-      0.1.37: {manifest: mission-evaluation-0.1.37.yaml, sha256: cd333ebe983a67f3a0c171eee3f58017d22fb8474dee7c38d3c8cf1544d9a306}
-      0.1.38: {manifest: mission-evaluation-0.1.38.yaml, sha256: f30cf0527df24f025199c3ca974f9e65dcfd3a514d695f299d7a78d224161cee}
-      0.1.39: {manifest: mission-evaluation-0.1.39.yaml, sha256: 290dd4af25f1e7c094c7446254617215d10db045bfa2391c1de216a8fab0d7f9}
-      0.1.40: {manifest: mission-evaluation-0.1.40.yaml, sha256: 705ec3c44504fda1e6276247bc5708e76f7a789ebee702c55e0b0096f762fe2a}
-      0.1.41: {manifest: mission-evaluation-0.1.41.yaml, sha256: 0b9a5592e6b59a7ccba7839d5de6e6de87156618638b0443146923ace522eb2d}
-      0.1.42: {manifest: mission-evaluation-0.1.42.yaml, sha256: a1488b2842ad9ac83efd510a8a5bacb98966afa233c6da3c682cce53551b5b5b}
-      0.1.43: {manifest: mission-evaluation-0.1.43.yaml, sha256: 253fd758ee8bc9de7066cfd9669afcf7e4e9aa5c119a840453632b9fa14d9612}
-      0.1.44: {manifest: mission-evaluation-0.1.44.yaml, sha256: 206184bbf23db81ebf119a01ffe38de58f97aca0339d9ac3c122c64aae586abc}
-      0.1.45: {manifest: mission-evaluation-0.1.45.yaml, sha256: c62ad8710b116802b8971299e55f56a9cb5292bd72156066bea435abdb5d2292}
-      0.1.46: {manifest: mission-evaluation.yaml, sha256: 4efe3f103a22b82841efa11a17c149dc62c5564f285fa0ef42227351d34a5a5b}
-    stable: 0.1.46
+      0.1.17:
+        manifest: mission-evaluation-0.1.17.yaml
+        sha256: 51c48958f70d4936ad4e9fc624f0c43106cc903f9478dbdfd89d5d043c0a856f
+      0.1.18:
+        manifest: mission-evaluation-0.1.18.yaml
+        sha256: f8f2bf4e26f5167dd8f305d08bfabc0e0dde58fcfdf9d6abc7b5213c9ddb91aa
+      0.1.19:
+        manifest: mission-evaluation-0.1.19.yaml
+        sha256: c8e97e4c5410ba2e1cb967670d1b0532b833bf67ba663078cd7cf6aa7808094a
+      0.1.20:
+        manifest: mission-evaluation-0.1.20.yaml
+        sha256: 181675c9b7464451a7deaa70a36e538adabeeefb67ddb969346deceda1d96ddf
+      0.1.21:
+        manifest: mission-evaluation-0.1.21.yaml
+        sha256: 61c207fc22d72e594e407538b799f3c0d5cd586f6207e9d226226ad1e973eb8d
+      0.1.22:
+        manifest: mission-evaluation-0.1.22.yaml
+        sha256: 41a24ea6fa98d329547e5db519a20662c6553c5982187d3764447b2dec00d292
+      0.1.23:
+        manifest: mission-evaluation-0.1.23.yaml
+        sha256: 0797c4906c090ced098335faff56a657906da38f9da99fb55a5d3de2afe3edd9
+      0.1.24:
+        manifest: mission-evaluation-0.1.24.yaml
+        sha256: c562b714cf62705a1631b84cf6d77b511e8334d45f94d3f9c9442e016a3c3475
+      0.1.25:
+        manifest: mission-evaluation-0.1.25.yaml
+        sha256: 1b5500ef79e42b2d112a886fc60b4e26f1ea95f53284b17c57bb43e9cd5b0f5b
+      0.1.26:
+        manifest: mission-evaluation-0.1.26.yaml
+        sha256: 97424e4d00abe7b589c8df2c09dfe9a1cd8d1f005ef52e96dccb4cf9ef936d98
+      0.1.27:
+        manifest: mission-evaluation-0.1.27.yaml
+        sha256: 5a2d0f982b5ee440bec5d0e47db31e16ee077b8f1c1f1560f8980b4da8b76ccf
+      0.1.28:
+        manifest: mission-evaluation-0.1.28.yaml
+        sha256: 091434eba05c14a2f495b4a0c2aa122dd7d6bd979893ea9cd52877240c181528
+      0.1.29:
+        manifest: mission-evaluation-0.1.29.yaml
+        sha256: 57a940d2f7de44b671b1bafe8e3f1fb51a30d8ac9c4dbae7ba69986819ecb1eb
+      0.1.30:
+        manifest: mission-evaluation-0.1.30.yaml
+        sha256: 34d975675f85f60c83675b1cef9db83a6c59cd32621a629a3e75b31fe624a91b
+      0.1.31:
+        manifest: mission-evaluation-0.1.31.yaml
+        sha256: acee8f051927c14ceb8cdc8faf97547f28bf650e3dd295d3301b67a7c65255e0
+      0.1.32:
+        manifest: mission-evaluation-0.1.32.yaml
+        sha256: 4536533e808abdaee7661e5b808907efddacb6bd069362497e965e7bff2fee1c
+      0.1.33:
+        manifest: mission-evaluation-0.1.33.yaml
+        sha256: aecc443266d002ad9cd243705834015cffc61f143741fe47207c0177efae35d8
+      0.1.34:
+        manifest: mission-evaluation-0.1.34.yaml
+        sha256: e8e723d6a42b18525af465426b972bb98c913a9dd25268d42ca7e8b6e8ad0fe3
+      0.1.35:
+        manifest: mission-evaluation-0.1.35.yaml
+        sha256: 7db5f4ea64942692c46eb87b6bd67d5f8f0a7b8b5a17457e0ad9ba1926d552b2
+      0.1.36:
+        manifest: mission-evaluation-0.1.36.yaml
+        sha256: 589d6d370429c3859e5e4290776a8836461653708a3d36801efde4d6ec24508f
+      0.1.37:
+        manifest: mission-evaluation-0.1.37.yaml
+        sha256: cd333ebe983a67f3a0c171eee3f58017d22fb8474dee7c38d3c8cf1544d9a306
+      0.1.38:
+        manifest: mission-evaluation-0.1.38.yaml
+        sha256: f30cf0527df24f025199c3ca974f9e65dcfd3a514d695f299d7a78d224161cee
+      0.1.39:
+        manifest: mission-evaluation-0.1.39.yaml
+        sha256: 290dd4af25f1e7c094c7446254617215d10db045bfa2391c1de216a8fab0d7f9
+      0.1.40:
+        manifest: mission-evaluation-0.1.40.yaml
+        sha256: 705ec3c44504fda1e6276247bc5708e76f7a789ebee702c55e0b0096f762fe2a
+      0.1.41:
+        manifest: mission-evaluation-0.1.41.yaml
+        sha256: 0b9a5592e6b59a7ccba7839d5de6e6de87156618638b0443146923ace522eb2d
+      0.1.42:
+        manifest: mission-evaluation-0.1.42.yaml
+        sha256: a1488b2842ad9ac83efd510a8a5bacb98966afa233c6da3c682cce53551b5b5b
+      0.1.43:
+        manifest: mission-evaluation-0.1.43.yaml
+        sha256: 253fd758ee8bc9de7066cfd9669afcf7e4e9aa5c119a840453632b9fa14d9612
+      0.1.44:
+        manifest: mission-evaluation-0.1.44.yaml
+        sha256: 206184bbf23db81ebf119a01ffe38de58f97aca0339d9ac3c122c64aae586abc
+      0.1.45:
+        manifest: mission-evaluation-0.1.45.yaml
+        sha256: c62ad8710b116802b8971299e55f56a9cb5292bd72156066bea435abdb5d2292
+      0.1.46:
+        manifest: mission-evaluation-0.1.46.yaml
+        sha256: 4efe3f103a22b82841efa11a17c149dc62c5564f285fa0ef42227351d34a5a5b
+      0.1.47:
+        manifest: mission-evaluation.yaml
+        sha256: bccbe4bf430ebe609f5201b6006f8049573b1fe102d4fd1d03f4f3bccf86c3df
+    stable: 0.1.47
 schema: fastsim-registry-index/1

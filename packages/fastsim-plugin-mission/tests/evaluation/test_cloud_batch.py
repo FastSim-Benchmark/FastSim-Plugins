@@ -35,6 +35,7 @@ def setup(tmp_path):
     source_list.write_text("s3://source/operator-choice.yaml\n")
     checkpoint = tmp_path / "checkpoint"
     checkpoint.mkdir()
+    (checkpoint / "export-manifest.json").write_text("{}")
     urdf = tmp_path / "robot.urdf"
     urdf.write_text("<robot/>")
     ik = tmp_path / "ik"
@@ -135,3 +136,78 @@ def test_export_manifest_pin_and_case_are_preserved(setup):
     worker = yaml.safe_load(Path(batch["rpl_inference"]["uri"]).read_text())
     assert worker["cases"] == [dict(name="two",seed=43)]
     assert len(yaml.safe_load(entry.read_text())["cases"]) == 2
+
+
+@pytest.fixture
+def discovered(setup, monkeypatch):
+    args, client = setup
+    (args.checkpoint_cache / "export-manifest.json").unlink()
+    args.export_manifest_sha256 = None
+    args.case = "mission-seed42"
+    entry = dict(schema="rpl-infer/1", execution={"execution_preset": "reviewed"},
+                 cases=[dict(name="mission-seed42", seed=42)])
+    (args.repository_root / args.rpl_entry).write_text(yaml.safe_dump(entry))
+    args.checkpoint_uri = "s3://models/operator-choice"
+    weights = b"cached model content"
+    (args.checkpoint_cache / "model.safetensors").write_bytes(weights)
+    directory = args.repository_root / "configs/checkpoints/content-choice"
+    directory.mkdir(parents=True)
+    entry["cases"] = [dict(name="published-seed42", seed=42)]
+    candidate = directory / "entry.yaml"
+    candidate.write_text(yaml.safe_dump(entry))
+    sidecar = directory / "serving-inputs.json"
+    sidecar.write_text(json.dumps(dict(schema="rpl-serving-inputs/1",
+        entry=dict(repository_path=str(candidate.relative_to(args.repository_root)),
+                   size=candidate.stat().st_size, sha256=cloud_batch.digest(candidate.read_bytes())),
+        files=[dict(path="model.safetensors", size=len(weights), sha256=cloud_batch.digest(weights))])))
+    calls = []
+    def prepare(**kwargs):
+        calls.append(kwargs)
+        output = kwargs["output_directory"]
+        output.mkdir(parents=True)
+        receipt = output / "receipt.json"
+        receipt.write_text("{}")
+        (output / "selection.json").write_text(json.dumps(dict(schema="fastsim-rpl-prepared-selection/1",
+            rpl_inference=dict(uri=str(candidate), sha256=cloud_batch.digest(candidate.read_bytes())),
+            checkpoint_directory=dict(local=str(args.checkpoint_cache)),
+            model_artifacts=dict(uri=str(output / "content.json"),sha256="a"*64),
+            preparation_receipt=dict(uri=str(receipt),sha256=cloud_batch.digest(receipt.read_bytes())))))
+    from fastsim_plugin_mission.evaluation import model_prepare
+    monkeypatch.setattr(model_prepare, "prepare_model", prepare)
+    return args, client, sidecar, calls
+
+
+def test_cached_content_auto_discovers_and_uses_shared_preparation(discovered):
+    args, client, sidecar, calls = discovered
+    batch = yaml.safe_load(cloud_batch.generate(args, client=client).read_text())
+    assert len(calls) == 1
+    assert calls[0]["offline"] is True
+    assert calls[0]["case_name"] == "published-seed42"
+    assert calls[0]["model_inputs"] == str(sidecar.relative_to(args.repository_root))
+    assert calls[0]["output_directory"] == args.bundle_directory / "model-prepared"
+    assert batch["rpl_inference"]["uri"].endswith("content-choice/entry.yaml")
+    assert "serving_discovery" in batch["software_versions"]["model_preparation"]
+
+
+@pytest.mark.parametrize("change", ["weights", "execution", "case", "duplicate", "export_digest"])
+def test_auto_discovery_refuses_unknown_or_ambiguous_inputs_before_transfer(discovered, change):
+    args, client, sidecar, calls = discovered
+    if change == "weights":
+        (args.checkpoint_cache / "model.safetensors").write_bytes(b"different model data")
+    elif change == "execution":
+        entry = args.repository_root / args.rpl_entry
+        document = yaml.safe_load(entry.read_text())
+        document["execution"]["execution_preset"] = "different"
+        entry.write_text(yaml.safe_dump(document))
+    elif change == "case":
+        args.case = "unknown-case"
+    elif change == "export_digest":
+        args.export_manifest_sha256 = "c"*64
+    else:
+        duplicate = sidecar.parent.parent / "duplicate/serving-inputs.json"
+        duplicate.parent.mkdir()
+        duplicate.write_bytes(sidecar.read_bytes())
+    with pytest.raises(ValueError):
+        cloud_batch.generate(args, client=client)
+    assert calls == []
+    assert client.reads == []

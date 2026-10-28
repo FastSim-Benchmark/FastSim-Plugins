@@ -119,20 +119,93 @@ def select(rows: list[dict], count: int, seed: int, task: str, *, explicit_list:
     return [dict(row) for row in random.Random(task_seed).sample(rows, count)]
 
 
+def _prepared_selection(path: Path, args) -> tuple[dict, dict]:
+    prepared = json.loads(path.read_text())
+    if prepared.get("schema") != "fastsim-rpl-prepared-selection/1":
+        raise ValueError("Expected fastsim-rpl-prepared-selection/1")
+    selection = dict(prepared["rpl_inference"])
+    args.checkpoint_cache = Path(prepared["checkpoint_directory"]["local"])
+    receipt = prepared["preparation_receipt"]
+    if digest(Path(receipt["uri"]).read_bytes()) != receipt["sha256"]:
+        raise ValueError("Prepared model receipt SHA256 mismatch")
+    metadata = dict(preparation_receipt=receipt)
+    if "model_artifacts" in prepared:
+        metadata["model_artifacts"] = prepared["model_artifacts"]
+    return metadata, selection
+
+
+def _discover_prepared_model(args, repository: Path, requested: dict) -> tuple[dict, dict]:
+    """Resolve repository serving declarations by checkpoint content, never task names."""
+    from .artifacts import sha256
+    from .model_prepare import _repository_file, prepare_model
+
+    weights = args.checkpoint_cache.expanduser().resolve() / "model.safetensors"
+    if not weights.is_file():
+        raise ValueError("Automatic serving discovery requires a cached model.safetensors")
+    size, actual, matches = weights.stat().st_size, None, []
+    for path in sorted((repository / "configs/checkpoints").glob("*/serving-inputs.json")):
+        document = json.loads(path.read_text())
+        if document.get("schema") != "rpl-serving-inputs/1":
+            continue
+        models = [row for row in document.get("files", []) if row.get("path") == "model.safetensors"]
+        if len(models) != 1 or models[0].get("size") != size:
+            continue
+        if actual is None:
+            actual = sha256(weights)
+        if models[0].get("sha256") == actual:
+            matches.append((path, document))
+    if len(matches) != 1:
+        raise ValueError("Cached weights must match exactly one published RPL serving declaration; "
+                         f"found {len(matches)}")
+    path, document = matches[0]
+    if args.export_manifest_sha256:
+        expected_digest(args.export_manifest_sha256)
+        provenance = document.get("provenance", {})
+        published = {provenance.get("metadata_export", {}).get("sha256"),
+                     provenance.get("official_metadata_manifest_sha256")}
+        if args.export_manifest_sha256 not in published:
+            raise ValueError("Expected export manifest SHA256 differs from matched RPL provenance")
+    candidate = yaml.safe_load(_repository_file(repository, document["entry"]).read_text())
+    if requested.get("execution") != candidate.get("execution"):
+        raise ValueError("Requested RPL execution differs from the matched serving declaration")
+    execution = candidate.get("execution", {})
+    for layer in [requested.get("defaults", {}), *requested.get("cases", [])]:
+        if any(key in layer and layer[key] != value for key, value in execution.items()):
+            raise ValueError("Requested RPL case/default execution differs from the matched serving declaration")
+    requested_defaults, candidate_defaults = requested.get("defaults", {}), candidate.get("defaults", {})
+    for key in ("normalization_dataset_repo_id", "inference_config_sha256"):
+        if key in requested_defaults and requested_defaults[key] != candidate_defaults.get(key):
+            raise ValueError("Requested RPL model semantics differ from the matched serving declaration")
+    case_name = args.case
+    cases = candidate.get("cases", [])
+    if case_name and not any(row.get("name") == case_name for row in cases):
+        selected = [row for row in requested.get("cases", []) if row.get("name") == case_name]
+        if (len(selected) != 1 or len(cases) != 1 or selected[0].get("seed") is None
+                or selected[0].get("seed") != cases[0].get("seed")):
+            raise ValueError("Requested --case is unavailable in the matched serving declaration")
+        case_name = cases[0]["name"]
+    checkpoint_uri = args.checkpoint_uri or requested.get("policy", {}).get("checkpoint")
+    if not checkpoint_uri:
+        raise ValueError("Automatic serving discovery requires --checkpoint-uri or an RPL policy checkpoint")
+    output = args.bundle_directory.expanduser().resolve() / "model-prepared"
+    prepare_model(repository_root=repository, model_inputs=str(path.relative_to(repository)),
+                  checkpoint_uri=checkpoint_uri, checkpoint_cache=args.checkpoint_cache,
+                  output_directory=output, case_name=case_name, offline=True)
+    metadata, selection = _prepared_selection(output / "selection.json", args)
+    metadata["serving_discovery"] = dict(repository_path=str(path.relative_to(repository)),
+        sha256=sha256(path), requested_entry_sha256=digest((repository / args.rpl_entry).read_bytes()),
+        requested_case=args.case, selected_case=case_name)
+    if args.instruction:
+        selection["instruction"] = args.instruction
+    return metadata, selection
+
+
 def model_selection(args, repository: Path) -> tuple[dict, dict]:
     """Consume a published RPL entry or a worker-generated prepared selection."""
     if args.prepared_model:
         if args.export_manifest_sha256 or args.case:
             raise ValueError("Prepared selections already own their raw/export provenance and case")
-        prepared = json.loads(args.prepared_model.read_text())
-        if prepared.get("schema") != "fastsim-rpl-prepared-selection/1":
-            raise ValueError("Expected fastsim-rpl-prepared-selection/1")
-        selection = dict(prepared["rpl_inference"])
-        args.checkpoint_cache = Path(prepared["checkpoint_directory"]["local"])
-        receipt = prepared["preparation_receipt"]
-        if digest(Path(receipt["uri"]).read_bytes()) != receipt["sha256"]:
-            raise ValueError("Prepared model receipt SHA256 mismatch")
-        return dict(preparation_receipt=receipt), selection
+        return _prepared_selection(args.prepared_model, args)
     if args.checkpoint_cache is None:
         raise ValueError("--rpl-entry requires --checkpoint-cache")
     entry = (repository / args.rpl_entry).resolve()
@@ -141,8 +214,9 @@ def model_selection(args, repository: Path) -> tuple[dict, dict]:
     doc = yaml.safe_load(entry.read_bytes())
     if doc.get("schema") != "rpl-infer/1":
         raise ValueError("Expected a published rpl-infer/1 entry")
-    if not args.export_manifest_sha256:
-        raise ValueError("Complete RPL exports require --export-manifest-sha256")
+    if (not args.export_manifest_sha256
+            or not (args.checkpoint_cache.expanduser() / "export-manifest.json").is_file()):
+        return _discover_prepared_model(args, repository, doc)
     expected_digest(args.export_manifest_sha256)
     metadata = dict(export_manifest_sha256=args.export_manifest_sha256,
                     original_entry_sha256=digest(entry.read_bytes()))
@@ -242,7 +316,7 @@ def generate(args, *, client=None) -> Path:
             head = client.head_object(Bucket=bucket, Key=key)
             row.update(bytes=head["ContentLength"], etag=head["ETag"],
                        last_modified=head["LastModified"].isoformat())
-    bundle.mkdir(parents=True)
+    bundle.mkdir(parents=True, exist_ok=True)
     (bundle / "sources").mkdir()
     if "entry_projection" in model:
         entry = bundle / "model.rpl.yaml"
