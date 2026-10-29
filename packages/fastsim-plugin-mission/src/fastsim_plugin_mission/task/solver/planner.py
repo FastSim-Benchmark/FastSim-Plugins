@@ -266,6 +266,11 @@ class OwnedUniSolverPlanner(SolverPort):
         return _failed("UNISOLVER_RESULT_INVALID", "invalid UniSolver result")
 
     def solve_ee_pose(self, request: EEPoseSolveRequest) -> SolveResult:
+        if any(request.motion.target.world_offset_m):
+            return _failed(
+                "POSE_TARGET_WORLD_OFFSET_UNSUPPORTED",
+                "world_offset_m requires the live Mission planning capture",
+            )
         if request.motion.withdrawal:
             return _failed("WITHDRAWAL_CAPTURE_REQUIRED", "withdrawal requires the live Mission planning path")
         profile = self._profile(request.solver_profile)
@@ -316,7 +321,10 @@ class OwnedUniSolverPlanner(SolverPort):
         """Submit one complete simultaneous bundle through the owned solver."""
         from fastsim_plugin_mission.task.pose.models import PoseFrame
 
-        if any(target.trans or target.pose.frame is not PoseFrame.WORLD for target in request.motion.targets.values()):
+        if any(
+            target.trans or any(target.world_offset_m) or target.pose.frame is not PoseFrame.WORLD
+            for target in request.motion.targets.values()
+        ):
             return _failed(
                 "MULTI_EE_CAPTURE_REQUIRED", "dynamic multi-EE targets require the live Mission planning capture",
             )

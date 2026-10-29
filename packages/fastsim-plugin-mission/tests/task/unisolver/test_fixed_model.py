@@ -187,7 +187,7 @@ def test_qp_fixed_model_adapts_named_targets_and_rejects_hard_jerk(dual):
 
 
 @pytest.mark.skipif(not os.environ.get("FASTSIM_TEST_FIXED_MODEL_NATIVE"), reason="requires native cuRobo and CUDA")
-def test_curobo_fixed_dual_ee_model_reuses_all_native_solvers(dual):
+def test_curobo_fixed_dual_ee_model_preserves_public_model_across_hold_updates(dual):
     torch = pytest.importorskip("torch")
     if not torch.cuda.is_available():
         pytest.skip("requires CUDA")
@@ -221,20 +221,39 @@ def test_curobo_fixed_dual_ee_model_reuses_all_native_solvers(dual):
         backend.prepare()
         planner = backend._motion
         assert planner.config.ik_solver_config.max_goalset == 256
-        identities = planner, planner.ik_solver, planner.trajopt_solver, planner.graph_planner
+        public_model = backend._ensure_native_model()[1]
+        public_robot = backend.robot_config
+        previous_planner = planner
         state = JointState("dual", FrameId.world(), names, (0.1, 0, 0))
         for frames, holds in ((("right_ee",), {"base": 0.1, "left": 0.0}),
                                (("left_ee",), {"base": 0.1, "right": 0.0}),
                                (("left_ee", "right_ee"), {"base": 0.1}),
                                (("right_ee",), {})):
-            backend.configure_motion(MotionConfiguration(
+            motion = MotionConfiguration(
                 velocity_limits=dict.fromkeys(names, 0.01), held_positions=holds,
-            ))
+            )
+            backend.configure_motion(motion)
+            assert backend._motion is None
+            assert backend.arm_planning_context is None
+            assert backend._motion_world_key is None
+            assert not backend._payload_attestations
             goal = EndEffectorGoal({frame: pose(0.13 if frame == "right_ee" else 0.07, -1 if frame == "right_ee" else 1)
                                    for frame in frames})
             ik = backend.solve_ik(IkRequest((goal,), state))
             assert ik.status is PlanStatus.SUCCESS, (frames, holds, ik)
             assert ik.solution.joint_names == names
+            planner = backend._motion
+            assert planner is not previous_planner
+            assert len(planner.joint_names) == len(set(planner.joint_names))
+            assert set(planner.joint_names) == set(names) - set(holds)
+            assert backend.joint_names == names
+            assert backend.tool_frames == ("left_ee", "right_ee")
+            assert backend.robot_config is public_robot
+            assert backend._ensure_native_model()[1] is public_model
+            assert backend.arm_model_descriptor.joint_names == names
+            identities = planner, planner.ik_solver, planner.trajopt_solver, planner.graph_planner
+            backend.configure_motion(motion)
+            assert backend._motion is planner
             fk = backend.solve_fk(FkRequest(replace(state, position=ik.solution.position), frames))
             for frame in frames:
                 np.testing.assert_allclose(fk.link_poses[frame].position, goal.poses[frame].position, atol=1e-3)
@@ -247,6 +266,7 @@ def test_curobo_fixed_dual_ee_model_reuses_all_native_solvers(dual):
                     np.asarray(result.trajectory.position)[:, names.index(name)], value, atol=1e-6,
                 )
             assert identities == (backend._motion, planner.ik_solver, planner.trajopt_solver, planner.graph_planner)
+            previous_planner = planner
             assert backend._ik is None
             assert planner.kinematics.total_spheres == 2
             assert {sphere.link_id for sphere in backend.compute_collision_spheres(FkRequest(state))} == {
@@ -299,7 +319,9 @@ def test_curobo_fixed_dual_ee_model_reuses_all_native_solvers(dual):
             context, revision=2, collision_world=CollisionWorld.empty(state.frame_id, revision=2),
         )) == Ok(None)
         assert backend.solve_ik(left_only).status is PlanStatus.SUCCESS
-        assert identities == (backend._motion, planner.ik_solver, planner.trajopt_solver, planner.graph_planner)
+        assert backend.joint_names == names
+        assert backend._ensure_native_model()[1] is public_model
+        assert backend._motion.kinematics.total_spheres == 2
         backend.configure_motion(MotionConfiguration(held_positions=dict(zip(names, state.position, strict=True))))
         assert backend.solve_ik(IkRequest((good,), state)).status is PlanStatus.INFEASIBLE
         with pytest.raises(ValueError, match="construction limits"):
@@ -307,10 +329,13 @@ def test_curobo_fixed_dual_ee_model_reuses_all_native_solvers(dual):
         with pytest.raises(ValueError, match="outside"):
             backend.solve_ik(IkRequest((EndEffectorGoal({"missing": pose(0, 0)}),), state))
         backend.configure_motion(MotionConfiguration())
+        backend.prepare()
+        planner = backend._motion
         assert backend.joint_names == names
+        assert len(planner.joint_names) == len(names) and set(planner.joint_names) == set(names)
         limits = planner.kinematics.get_joint_limits()
         defaults = limits.position.clone()
-        base_index = names.index("base")
+        base_index = planner.joint_names.index("base")
         backend.configure_motion(MotionConfiguration(position_bounds={"base": (-0.05, 0.05)}))
         assert planner.kinematics.get_joint_limits().position[:, base_index].tolist() == pytest.approx([-0.05, 0.05])
         with pytest.raises(ValueError, match="effective position bounds"):
@@ -325,7 +350,12 @@ def test_curobo_fixed_dual_ee_model_reuses_all_native_solvers(dual):
         backend.configure_motion(MotionConfiguration(
             held_positions={"left": measured}, held_position_tolerances={"left": 0.00005},
         ))
-        assert planner.kinematics.get_joint_limits().position[:, names.index("left")].tolist() == [measured] * 2
+        assert backend._motion is None
+        backend.prepare()
+        captured_planner = backend._motion
+        assert captured_planner is not planner
+        assert len(captured_planner.joint_names) == 2 and set(captured_planner.joint_names) == {"base", "right"}
+        assert backend.locked_joint_positions == (("left", measured),)
         fk = backend.solve_fk(FkRequest(captured, ("left_ee",)))
         assert fk.link_poses["left_ee"].position[0] == pytest.approx(measured, abs=1e-8)
         held_plan = backend.plan_to_pose(PosePlanRequest(
@@ -339,7 +369,11 @@ def test_curobo_fixed_dual_ee_model_reuses_all_native_solvers(dual):
                 held_positions={"left": 1.01}, held_position_tolerances={"left": 0.00005},
             ))
         backend.configure_motion(MotionConfiguration())
-        assert planner.kinematics.get_joint_limits().position.tolist() == defaults.tolist()
+        backend.prepare()
+        assert backend._motion is not captured_planner
+        assert len(backend._motion.joint_names) == len(names) and set(backend._motion.joint_names) == set(names)
+        assert backend._motion.kinematics.get_joint_limits().position.tolist() == defaults.tolist()
+        assert backend._ensure_native_model()[1] is public_model
     finally:
         backend.close()
 

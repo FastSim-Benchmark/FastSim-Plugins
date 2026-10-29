@@ -59,7 +59,10 @@ handoff:
 
 `active_hand_reference` 诊断包含最终阶段、请求角速度、数值前馈角速度、实测角速度、
 捕获／积分间隔、几何／目标限幅、阶段进入时间、起步系数、目标坐标系／点及模型系
-速度。抑制原因区分非运动阶段、起步和目标容差带。数值前馈是请求，不是实测门速，
+速度。`numerical_point_velocity_model_m_s`、`numerical_tangential_angular_rate_rad_s`
+和 `numerical_to_requested_rate_ratio` 区分 QP 输出、请求及物理实测速率；轴退化或请求
+为零时，比值为空。抑制原因区分非运动阶段、起步和目标容差带。
+数值前馈是请求，不是实测门速，
 也不是执行证明。本模式要求 WholeBodyQP `>=0.2.2`；仍需完整真实资产计时验收，
 才能声称提速或达到 20 秒。此次本地目录／版本变更不表示已经发布到 OSS。
 

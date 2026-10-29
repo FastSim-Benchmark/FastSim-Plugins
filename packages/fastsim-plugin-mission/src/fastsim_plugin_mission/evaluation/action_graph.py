@@ -308,6 +308,14 @@ class ActionGraphTracker:
         source = target.pose
         if source.source is not PoseSource.INLINE:
             return None, "external pose data not present in the evaluation snapshot"
+        if any(target.world_offset_m) and (
+            source.frame is not PoseFrame.WORLD
+            or any(item.from_object is not None for item in target.trans)
+        ):
+            return None, (
+                "dynamic world-offset target requires the authoritative planning goal; "
+                "observation snapshots cannot reconstruct it"
+            )
         if source.frame is PoseFrame.WORLD:
             base = ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 1.0))
         elif source.frame in {PoseFrame.OBJECT, PoseFrame.OBJECT_LINK}:
@@ -346,7 +354,10 @@ class ActionGraphTracker:
         values = []
         for entry in source.data:
             w, x, y, z = entry.quaternion
-            values.append(_compose(base, (entry.position, (x, y, z, w))))
+            root = _compose(base, (entry.position, (x, y, z, w)))
+            if any(target.world_offset_m):
+                root = _compose((target.world_offset_m, (0.0, 0.0, 0.0, 1.0)), root)
+            values.append(root)
         for trans in target.trans if apply_trans else ():
             if trans.from_object is not None:
                 relation_key = f"{capture_scope}:{trans.name}" if end_effector is not None else trans.name

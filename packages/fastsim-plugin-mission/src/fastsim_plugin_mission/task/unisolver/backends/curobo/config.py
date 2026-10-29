@@ -43,6 +43,8 @@ class CuroboConfig:
     attached_object_max_protrusion_m: float | None = None
     attached_object_sphere_fit_overrides: Mapping[str, str] = field(default_factory=dict)
 
+    maximum_trajectory_dt: float | None = None
+
     def __post_init__(self) -> None:
         if not isinstance(self.robot_config, (str, Path, Mapping)):
             raise TypeError("robot_config must be a path or mapping")
@@ -59,6 +61,17 @@ class CuroboConfig:
             if not math.isfinite(value) or value <= 0.0:
                 raise ValueError(f"{name} must be finite and positive")
             object.__setattr__(self, name, value)
+        if self.maximum_trajectory_dt is not None:
+            value = self.maximum_trajectory_dt
+            if type(value) not in (int, float):
+                raise TypeError("maximum_trajectory_dt must be a number or None")
+            try:
+                value = float(value)
+            except OverflowError as error:
+                raise ValueError("maximum_trajectory_dt must be finite and positive") from error
+            if not math.isfinite(value) or value <= 0.0:
+                raise ValueError("maximum_trajectory_dt must be finite and positive")
+            object.__setattr__(self, "maximum_trajectory_dt", float(value))
         if self.world_filter_radius is not None:
             radius = float(self.world_filter_radius)
             if not math.isfinite(radius) or radius < 0.0:
@@ -94,8 +107,8 @@ class CuroboConfig:
             raise ValueError("attached_object_sphere_budget must be positive")
         bottom = self.attached_object_max_bottom_protrusion_m
         if (type(bottom) not in (int, float) or not math.isfinite(bottom)
-                or not 0.0 <= bottom <= 0.002):
-            raise ValueError("attached_object_max_bottom_protrusion_m must be a finite number in [0, 0.002]")
+                or not 0.0 <= bottom <= 0.015):
+            raise ValueError("attached_object_max_bottom_protrusion_m must be a finite number in [0, 0.015]")
         object.__setattr__(self, "attached_object_max_bottom_protrusion_m", float(bottom))
         fit_types = ("fast", "bounded", "rim")
         if self.attached_object_sphere_fit_type not in fit_types:

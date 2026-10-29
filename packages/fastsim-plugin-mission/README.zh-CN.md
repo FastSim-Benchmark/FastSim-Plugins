@@ -639,7 +639,9 @@ active sphere 可以少于预算。Mission 校验精确实际数量、有限正�
 `attached_object_sphere_fit_type` 默认是 `fast`。选择 `bounded` 并设置
 `attached_object_max_protrusion_m`，可要求 cuRobo 公共拟合 API 返回完整体积覆盖与
 外凸距离上界证明。该上界与 `attached_object_max_bottom_protrusion_m` 都必须大于
-`1e-5` 米，并采用两者中较严格的上界。Mission 拒绝缺失或不一致的证明，不把采样
+`1e-5` 米，并采用两者中较严格的上界。底部上界接受 [0, 0.015] m 内的有限数值，
+默认仍为 0.002 m。显式增加该值允许更多物体局部底部突出量，不改变接触容差或
+碰撞检查。Mission 拒绝缺失或不一致的证明，不把采样
 质量指标当作全覆盖证明。此可选模式要求 cuRobo 提供 `SphereFitType.BOUNDED`，
 可能需要更大的显式球容量；不支持的几何与容量不足会明确失败。现有 `fast` 配置
 保留原行为。

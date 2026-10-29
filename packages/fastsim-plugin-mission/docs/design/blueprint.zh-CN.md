@@ -8,6 +8,25 @@
 
 ## 平铺节点与具名出口
 
+`simulation_wait` 根据已提交的仿真时间等待，不发送控制命令：
+
+```yaml
+brew:
+  kind: simulation_wait
+  duration_simulation_seconds: 30
+  timeout_s: 600
+  next:
+    success: [press_stop]
+```
+
+时长必须为正且不超过 86400 仿真秒。必须显式提供正数墙钟超时 `timeout_s`，
+其上限仍受任务超时约束。节点在调度时记录起始仿真时间，在第一份达到指定时长的
+新发布状态上完成。物理仿真暂停不累计时间；发布间隔可能推迟完成。证据来自公开的
+`scene.query` 和 `observations`；运行或 generation 变化、证据回退会导致失败。
+完成、失败、超时和取消都会关闭订阅，无需配置评估指标。结果记录起止及累计仿真
+时间、generation 和发布序号。调度器暂停仅阻止新节点，不会暂停物理仿真或已开始的
+等待。串行动作稳定检查支持插入等待；物理检查点恢复仍要求纯 Action 链。
+
 节点直接以 ID 放在 `task` 下。`schema`、`name`、`entry`、`inputs`、`outputs`、
 `limits`、`subgraphs` 是保留的元数据键，不能用作节点 ID。节点 ID 遵循
 `[A-Za-z_][A-Za-z0-9_-]{0,127}`。子图同样平铺，以 `entry` 指定局部入口。

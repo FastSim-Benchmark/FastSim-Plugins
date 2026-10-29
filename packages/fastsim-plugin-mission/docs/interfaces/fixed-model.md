@@ -111,7 +111,9 @@ Names and values must match the model and the caller's coherent state capture.
 `held_positions` captures the desired constant positions once at the motion
 boundary. It does not refresh on each control cycle. Holds remain coordinates
 in all states and trajectories; selecting or releasing a hold never changes
-joint order or reconstructs the model.
+the public joint order or reconstructs the complete public model. The private
+cuRobo numerical planner may be rebuilt as described in
+[fixed-model numerical holds](../components/unisolver.md#fixed-model-numerical-holds).
 
 Nonempty `velocity_limits`, `acceleration_limits` and `jerk_limits` maps must
 cover every solver coordinate. Limits are positive SI magnitudes no greater

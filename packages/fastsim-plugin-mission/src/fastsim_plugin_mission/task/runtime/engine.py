@@ -668,6 +668,19 @@ class TaskExecutionEngine:
         if isinstance(motion, MultiPoseMotion):
             return self._plan_multi_pose(action, motion, state, token)
         assert isinstance(motion, PoseMotion)
+        if any(motion.target.world_offset_m):
+            return _PlanOutcome(
+                status=ExecutionStatus.FAILED,
+                trajectory=None,
+                candidate_name=None,
+                state_revision=state.revision,
+                error_code="POSE_TARGET_WORLD_OFFSET_UNSUPPORTED",
+                message=(
+                    "the retained synchronous Task runtime cannot resolve PoseTarget "
+                    "world_offset_m; use the installed MissionPlugin planning capture"
+                ),
+                failure_origin=FailureOrigin.CONFIGURATION,
+            )
         if motion.target.trans:
             return _PlanOutcome(
                 status=ExecutionStatus.FAILED,
@@ -857,7 +870,10 @@ class TaskExecutionEngine:
     def _plan_multi_pose(
         self, action: ActionConfig, motion: MultiPoseMotion, state: SimulatorState, token: CancellationToken,
     ) -> _PlanOutcome:
-        if any(target.trans or target.pose.frame is not PoseFrame.WORLD for target in motion.targets.values()):
+        if any(
+            target.trans or any(target.world_offset_m) or target.pose.frame is not PoseFrame.WORLD
+            for target in motion.targets.values()
+        ):
             return _PlanOutcome(
                 status=ExecutionStatus.FAILED, trajectory=None, candidate_name=None, state_revision=state.revision,
                 error_code="MULTI_EE_CAPTURE_REQUIRED",

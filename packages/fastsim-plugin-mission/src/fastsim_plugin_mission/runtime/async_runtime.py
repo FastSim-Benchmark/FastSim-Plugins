@@ -697,6 +697,17 @@ class AsyncTaskRuntime:
                 failure_origin=FailureOrigin.CONFIGURATION,
             )
         assert isinstance(motion, PoseMotion)
+        if any(motion.target.world_offset_m):
+            return _PlanOutcome(
+                ExecutionStatus.FAILED,
+                revision,
+                error_code="POSE_TARGET_WORLD_OFFSET_UNSUPPORTED",
+                message=(
+                    "the retained AsyncTaskRuntime cannot resolve PoseTarget "
+                    "world_offset_m; use the installed MissionPlugin planning capture"
+                ),
+                failure_origin=FailureOrigin.CONFIGURATION,
+            )
         if motion.target.trans:
             return _PlanOutcome(
                 ExecutionStatus.FAILED,

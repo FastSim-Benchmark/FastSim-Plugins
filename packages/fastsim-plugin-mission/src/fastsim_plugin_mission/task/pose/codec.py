@@ -188,7 +188,7 @@ def _decode_trans(value: object, path: str) -> PoseTrans:
 
 def decode_target(value: object, path: str) -> PoseTarget:
     mapping = as_mapping(value, path)
-    reject_unknown_fields(mapping, {"name", "pose", "trans"}, path)
+    reject_unknown_fields(mapping, {"name", "pose", "trans", "world_offset_m"}, path)
     require_fields(mapping, {"name", "pose", "trans"}, path)
     trans_values = as_sequence(mapping["trans"], child_path(path, "trans"))
     transforms = tuple(
@@ -200,6 +200,9 @@ def decode_target(value: object, path: str) -> PoseTarget:
             name=as_non_empty_string(mapping["name"], child_path(path, "name")),
             pose=decode_pose(mapping["pose"], child_path(path, "pose")),
             trans=transforms,
+            world_offset_m=cast(tuple[float, float, float], _decode_vector(
+                mapping["world_offset_m"], 3, child_path(path, "world_offset_m")
+            )) if "world_offset_m" in mapping else (0.0, 0.0, 0.0),
         )
     except (TypeError, ValueError) as error:
         raise ConfigurationError(path, str(error)) from error
@@ -223,8 +226,11 @@ def encode_target(target: PoseTarget) -> dict[str, object]:
             encoded["position"] = list(item.position)
             encoded["quaternion"] = list(item.quaternion)
         transforms.append(encoded)
-    return {
+    result: dict[str, object] = {
         "name": target.name,
         "pose": encode_pose(target.pose),
         "trans": transforms,
     }
+    if any(target.world_offset_m):
+        result["world_offset_m"] = list(target.world_offset_m)
+    return result

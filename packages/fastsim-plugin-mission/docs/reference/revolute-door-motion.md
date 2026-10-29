@@ -78,7 +78,11 @@ Omitting `active_hand_speed_rad_s` keeps the original proposal cadence.
 `active_hand_reference` diagnostics identify final phase, requested and numerical
 feedforward angular rates, measured angular rate, capture/integration intervals,
 geometric/goal caps, phase-entry time, startup factor, target frame/point and
-model-frame velocities. A suppression reason identifies inactive phases, startup
+model-frame velocities. `numerical_point_velocity_model_m_s`,
+`numerical_tangential_angular_rate_rad_s` and `numerical_to_requested_rate_ratio`
+distinguish the QP output from the requested and physically measured rates; the
+ratio is null for a degenerate axis or zero request. A suppression reason
+identifies inactive phases, startup
 or the goal band. Numerical feedforward is a request, not measured door speed or
 proof of execution. This mode requires WholeBodyQP `>=0.2.2`; a complete real-asset
 timing validation is still required before claiming a speed improvement or a

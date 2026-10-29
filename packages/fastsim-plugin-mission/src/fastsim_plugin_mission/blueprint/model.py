@@ -107,6 +107,11 @@ class CompiledBlueprint:
     back_edges: Mapping[str, tuple[str, ...]] = field(default_factory=lambda: MappingProxyType({}))
 
     @property
+    def has_simulation_wait(self) -> bool:
+        return any(node.kind == 'simulation_wait' for node in self.nodes.values()) or any(
+            graph.has_simulation_wait for graph in self.subgraphs.values())
+
+    @property
     def has_checkpoints(self) -> bool:
         pending = [self]
         visited: set[int] = set()
@@ -122,7 +127,7 @@ class CompiledBlueprint:
                     pending.append(graph.subgraphs[str(node.config["graph"])])
         return False
 
-    def linear_action_nodes(self) -> tuple[str, ...] | None:
+    def linear_action_nodes(self, *, allow_simulation_wait: bool = False) -> tuple[str, ...] | None:
         """Prove the stateless serial boundary needed for physical checkpoints."""
         if self.inputs or self.outputs or self.subgraphs:
             return None
@@ -130,7 +135,7 @@ class CompiledBlueprint:
         current = self.entry
         while current not in order:
             node = self.nodes[current]
-            if node.kind != "action" or any(
+            if node.kind not in ({"action", "simulation_wait"} if allow_simulation_wait else {"action"}) or any(
                 key in node.config for key in ("bindings", "ready_after", "stop_when", "after")
             ):
                 return None

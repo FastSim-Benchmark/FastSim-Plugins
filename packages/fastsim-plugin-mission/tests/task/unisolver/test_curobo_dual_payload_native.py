@@ -103,6 +103,53 @@ def test_native_single_arm_planning_checks_both_payloads(dual, collision):  # no
         assert len(backend._payload_attestations) == 2
         if collision is None:
             assert result.status is PlanStatus.SUCCESS, result
+            first = backend._motion
+            public_model = backend._ensure_native_model()[1]
+            previous_attestations = backend._payload_attestations
+            first_world_key = backend._motion_world_key
+            assert first_world_key is not None
+            assert backend._payload_sync_keys
+            backend.configure_motion(MotionConfiguration(held_positions={"base": 0., "right": 0.}))
+            assert backend._motion is first
+            assert backend._payload_attestations == previous_attestations
+            assert backend._motion_world_key == first_world_key
+            assert backend.apply_arm_planning_context(context) == Ok(None)
+            repeated = backend.plan_to_joints(JointPlanRequest(state, replace(state, position=(0., .1, 0.))))
+            assert repeated.status is PlanStatus.SUCCESS, repeated
+            assert backend._motion is first
+            backend.configure_motion(MotionConfiguration(held_positions={"base": .01, "right": 0.}))
+            assert backend._motion is None
+            assert backend.arm_planning_context is None
+            assert backend._motion_world_key is None
+            assert backend._motion_attachment_key is None
+            assert backend._motion_native_mesh_scene_sha256 is None
+            assert not backend._payload_sync_keys
+            assert not backend._payload_attestations
+            assert not backend._payload_fits
+            moved_payloads = tuple(replace(obj, pose=replace(
+                obj.pose, position=(obj.pose.position[0] + .01, *obj.pose.position[1:]),
+            )) for obj in payloads)
+            moved = replace(context, revision=2, collision_world=replace(
+                context.collision_world, revision=2, objects=moved_payloads,
+            ), attachments=replace(context.attachments, revision=2))
+            assert backend.apply_arm_planning_context(moved) == Ok(None)
+            shifted = replace(state, position=(.01, 0., 0.))
+            reloaded = backend.plan_to_joints(JointPlanRequest(
+                shifted, replace(shifted, position=(.01, .1, 0.)),
+            ))
+            assert reloaded.status is PlanStatus.SUCCESS, reloaded
+            assert backend._motion is not first
+            assert tuple(backend._motion.joint_names) == ("left",)
+            assert backend._motion_world_key is not None
+            assert backend._payload_sync_keys
+            assert len(backend._payload_attestations) == 2
+            assert backend._payload_attestations is not previous_attestations
+            assert backend._ensure_native_model()[1] is public_model
+            assert backend.joint_names == names
+            assert reloaded.trajectory.joint_names == names
+            for row in reloaded.trajectory.position:
+                assert row[0] == pytest.approx(.01, abs=1e-6)
+                assert row[2] == pytest.approx(0., abs=1e-6)
         else:
             assert result.status is not PlanStatus.SUCCESS, result
     finally:

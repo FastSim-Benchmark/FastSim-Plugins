@@ -472,15 +472,15 @@ def test_direct_start_joins_control_axis_names_to_scoped_scene_joint_ids(tmp_pat
             replace(state, joint_ids=tuple(joint.joint_id for joint in joints), positions=(-0.22, 0.11)),
             *harness.scene.dynamic.articulation_states[1:],
         ))
-        await harness.plugin.prepare(harness.context)
-        await harness.plugin.start()
         if ambiguous_name:
-            with pytest.raises(BlueprintExecutionError) as failure:
-                await asyncio.wait_for(harness.plugin._worker, timeout=2.0)
-            assert failure.value.code == "STATE_LAYOUT_MISMATCH"
+            with pytest.raises(PluginContractError, match="joint names are ambiguous"):
+                await harness.plugin.prepare(harness.context)
+            assert harness.control.opens == 0
             assert harness.session.chunks == []
             await harness.plugin.close()
         else:
+            await harness.plugin.prepare(harness.context)
+            await harness.plugin.start()
             await _finish_run(harness)
             track = harness.session.chunks[0].tracks[0]
             assert track.frames[0].axes == ("joint1", "joint2")

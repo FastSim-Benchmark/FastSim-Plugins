@@ -31,6 +31,25 @@ payload 事实；原有扁平 scene API 已删除。
 mutation 操作后改变持久状态。solve 与 MPC step 不读取仿真场景，也不隐式更新
 world。
 
+### 固定模型的数值保持
+
+`CuroboBackend.from_model()` 在整个生命周期内保留完整的公共关节布局、FK 模型、
+tool frame 和碰撞几何。`configure_motion()` 按该完整模型验证限位与捕获的保持值。
+私有 MotionPlanner 将保持坐标编译为固定变换，只优化其余坐标；返回的关节状态和
+轨迹恢复完整公共布局，保持坐标的位置恒定且各阶导数为零。
+
+模型及捕获保持值精确相同时复用该数值求解器；仅改变速度或位置限位不会替换它。
+保持值改变时释放原数值求解器，并使其已加载世界、payload 球与读回认证失效。
+下次规划使用替换求解器前，必须重新加载并校验规划上下文。公共 FK 始终使用完整的
+驻留模型。这是内部生命周期规则，不新增公开配置项；`from_profiles()` 的结构配置
+选择保留现有生命周期。
+
+Posture 请求若把所有剩余数值坐标声明为终点自由、但完整公共目标仍约束捕获的
+保持坐标，则显式选择原完整数值参数化，继续使用原 SDK posture 流程、限位与
+碰撞检查；此分支按请求语义选择，不由求解失败触发。所有公共坐标都终点自由
+的请求仍然无效。所有公共坐标均物理保持时，沿用原完整规划器和恒定位置限位。
+后续普通请求重新选择简化规划器，并重新加载世界与 payload。
+
 ## Task 持有的 session 边界
 
 `UniSolverSession` 只接受 Task 推入的、冻结且带 revision 的 value，不接收
@@ -114,7 +133,11 @@ projection/restoration 路径。因此 `-pi`/`+pi` 附近的单测不代表 Miss
 active carrier axis。当 backend 的 effective joint model 与 target 精确一致，并把完整 SI
 `(x, y, yaw)` carrier 作为有序前缀时，Mission 就把它们作为 arm-role profile 接纳；不存在
 额外的 carrier-motion 开关。cuRobo 在 captured 底盘位置以 `(0, 0, 0)` 求解，Mission 恢复
-SE(2) 输出后将 carrier 与其余 model axis 由同一个原子 control track 提交；部分、被锁定、乱序、
+SE(2) 输出后将 carrier 与其余 model axis 由同一个原子 control track 提交。
+cuRobo 也允许只优化 X/Y、把 yaw 放入 motion profile 的 `lock_joints`：yaw 不参与优化，
+在本次捕获的局部求解坐标系中为零。捕获、SE(2) 还原和原子控制仍使用完整有序的
+`(x, y, yaw)` 状态，保留捕获到的物理 yaw；返回轨迹的每个路点都校验配置的关节锁定。
+这不会增加末端轴约束，也不限制单独的导航动作。其他部分 carrier 选择、缺失或乱序的状态、
 跨 periodic branch 或完整转圈的 carrier trajectory 均 fail closed。
 
 一次 collision-aware planning capture 提供经 collision filter 与 robot/attached-payload
@@ -147,8 +170,11 @@ object ID 到这些模式的不可变映射。未命中的 ID 使用默认模式
 MORPHIT/SURFACE 选择及 `attached_object_sphere_radius` 入口已删除。
 拟合后及精度转换后硬性限制每个球最低局部 Z 不低于原 mesh 最低局部 Z
 减 `attached_object_max_bottom_protrusion_m`（默认 0.002 m）。该参数只能是
-[0, 0.002] m 内的有限数值，因此 profile 只能收紧原来的界限。设为零可避免主动
-增加的拟合突出量耗尽支撑接触的穿透余量，不改变接触容差。应检查生成结果的覆盖率
+[0, 0.015] m 内的有限数值，默认值仍为 0.002 m。profile 可以收紧默认界限，
+也可以显式允许更大的物体局部底部突出量。设为零可避免主动增加的拟合突出量
+耗尽支撑接触的穿透余量。修改该参数不改变接触容差或碰撞检查。对于 `bounded`，
+各方向外扩的有效上界取本参数与 `attached_object_max_protrusion_m` 的较小值；
+两者都必须大于 `1e-5` m，完整体积覆盖证明仍然必需。应检查生成结果的覆盖率
 和表面间隙指标，必要时增加显式球预算。这是物体局部底面约束，不保证任意旋转后的世界坐标间隙。
 实际球数可少于预算，裁剪后重新计算指标，并通过 link-local readback、公共 FK 与
 digest 校验有限正球集合。coverage、surface gap、
@@ -176,6 +202,12 @@ alignment 报告 `rim_contour_covered`、`rim_verified_margin_m` 和
 保留其全体积覆盖与外扩证书。默认模式或任一 override 包含 `bounded` 时必须提供
 该外扩设置，仅对实际选择 `bounded` 的物体传递。拟合缓存绑定实际模式、预算、seed、
 裁剪平面及突出量策略。碰撞检查、附着 link 碰撞策略和 native 容量一致性检查仍生效。
+
+Payload 拟合在应用既有 scale 和变换后，按每个部件在物体局部坐标系中的精确顶点和
+面内容排序；capture link 与 collision ID 不决定顺序。部件内部拓扑和重复部件均保留。
+单部件拟合保留原有输入与摘要；多部件拟合可能改变，必须重新生成球体证据并验证。
+现有 `capture_arm_alignment_facts` 返回原生拟合附着球与拟合网格摘要，可用于生成前
+检查；生成器应复用这条运行时路径，不应复制私有网格组装实现。
 
 每次调用 `plan_cspace` 前，Mission 都会比较 captured world 与原生 cuRobo fact。
 model/layout identity 与有序 joint-state digest 必须精确相等。固定且不可配置的阈值如下：

@@ -16,6 +16,7 @@ def test_native_budget_forwarding_and_timeout_mapping(monkeypatch, kind, expired
     now = [0.0]
     monkeypatch.setattr(module, 'time', SimpleNamespace(perf_counter=lambda: now[0]))
     backend = CuroboBackend.__new__(CuroboBackend)
+    backend._fixed_model = False
     backend._lock = RLock()
     backend._source_world = None
     backend._request_root = lambda *a: None

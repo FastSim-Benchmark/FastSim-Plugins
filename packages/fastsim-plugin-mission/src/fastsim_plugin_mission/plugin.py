@@ -8,6 +8,7 @@ import json
 import logging
 import math
 import os
+import struct
 import tempfile
 import threading
 import time
@@ -32,6 +33,7 @@ if TYPE_CHECKING:
         _DeferredDoorEntryCommand,
         _DeferredDoorQuietCommand,
     )
+    from .task.motions.joint_policy import ResolvedJointPolicy
     from .task.motions.serial_handoff import _SerialDoorQuietPause
 
 from fastsim.api.checkpoint import (
@@ -77,6 +79,7 @@ from fastsim.api.scene import (
     SCENE_QUERY_SERVICE_KEY,
     AttachmentState,
     Pose,
+    SceneCatalogSnapshot,
     SceneQueryError,
     SceneQueryService,
     SceneStateSnapshot,
@@ -187,7 +190,7 @@ from .carrier_observation import CarrierSceneHistory
 from .curobo_fastsim import VISUALIZATION_SERVICE_ID, VISUALIZATION_SERVICE_KEY
 from .evaluation import EvaluationProgram
 from .evaluation.legacy_blueprint import expand_actors
-from .evaluation_wait import SceneQueryEvaluationPort
+from .evaluation_wait import SceneQueryEvaluationPort, SceneQueryEvidencePort
 from .navigation_debug import NavigationDebugEvidence, write_navigation_debug_png
 from .navigation_scale import NavigationEntityScales, NavigationScaleError, decode_navigation_entity_scales
 from .navigation_timing import parameterize_navigation
@@ -206,7 +209,7 @@ from .navigation_world import (
 from .physical_grasp_assist import GraspAssistSettings, PhysicalGraspAssist
 from .stage_bridge import StageEvaluationPort
 from .task.actions import DefinitionValidationContext, validate_action
-from .task.captured_hold_roundoff import CapturedHoldCorrection, project_captured_holds
+from .task.captured_hold_roundoff import CapturedHoldCorrection, _CapturedHoldBudgetExceeded, project_captured_holds
 from .task.config.admission import AdmittedTask
 from .task.config.models import ActionConfig
 from .task.effects import (
@@ -249,6 +252,7 @@ from .task.unisolver import (
     JointPlanRequest,
     JointState,
     JointTrajectory,
+    MotionConfiguration,
     MotionPlanOptions,
     MotionPlanResult,
     NavigationPath,
@@ -1501,6 +1505,7 @@ class MissionPlugin:
         self._task: AdmittedBlueprint | None = None
         self._blueprint: BlueprintRuntime | None = None
         self._evaluation: SceneQueryEvaluationPort | None = None
+        self._simulation_wait_port: SceneQueryEvidencePort | None = None
         self._action_evaluation: ActionEvaluationPort | None = None
         self._blueprint_scene_query: SceneQueryService | None = None
         self._blueprint_generation: int | None = None
@@ -1723,9 +1728,17 @@ class MissionPlugin:
             raise PluginContractError("stage orchestration requires a fresh run; checkpoint resume is not supported")
         if self._evaluation_only and (compiled.leaves or compiled.has_checkpoints):
             raise PluginContractError("read-only Mission cannot admit Action, Motion, or checkpoint execution")
-        if self._settling is not None and compiled.linear_action_nodes() is None:
+        if self._settling is not None and compiled.linear_action_nodes(allow_simulation_wait=True) is None:
             raise PluginContractError("Action settling requires a sequential Action Blueprint")
         task = admit_blueprint(compiled)
+        if compiled.has_simulation_wait:
+            wait_scene = context.services.require(SCENE_QUERY_SERVICE_KEY)
+            wait_observations = context.services.require('observations')
+            if (not isinstance(wait_scene, SceneQueryService)
+                    or not isinstance(wait_observations, ScopedObservationService)):
+                raise PluginContractError('Simulation waiting requires public scene.query and observations')
+            self._simulation_wait_port = SceneQueryEvidencePort(
+                wait_scene, observations=wait_observations, expected_run_id=context.run_id)
         if evaluation_program is not None:
             scene_query = context.services.require(SCENE_QUERY_SERVICE_KEY)
             if not isinstance(scene_query, SceneQueryService) or scene_query.service_id != SCENE_QUERY_SERVICE_ID:
@@ -3423,7 +3436,8 @@ class MissionPlugin:
                     if solver.backend != "wholebody_qp" and tuple(names[:3]) != carrier.joint_ids:
                         raise PluginContractError("model must preserve the ordered planar (x, y, yaw) prefix")
                     unlocked = set(carrier.joint_ids) - set(solver.motion.lock_joints)
-                    if unlocked and unlocked != set(carrier.joint_ids):
+                    xy_only = solver.backend == "curobo" and unlocked == set(carrier.joint_ids[:2])
+                    if unlocked and unlocked != set(carrier.joint_ids) and not xy_only:
                         raise PluginContractError("profile must lock or release the complete planar base")
                     if unlocked:
                         planned_carrier_joints[profile, motion.robot, target.group] = carrier.joint_ids
@@ -3455,6 +3469,13 @@ class MissionPlugin:
         if model.planar_joints != embedded.joint_ids:
             raise PluginContractError("solver planar coordinates differ from the physical embedded base")
         return model.planar_joints
+
+    def _controlled_carrier_for(
+        self, solver_profile: str, target: _MissionTargetState, locked_joint_ids: tuple[str, ...],
+    ) -> tuple[str, ...]:
+        """Keep SE(2) capture/control atomic even when cuRobo excludes yaw."""
+        carrier = self._solver_carrier_for(solver_profile, target)
+        return carrier if set(carrier) - set(locked_joint_ids) else ()
 
     def _commit_target_positions(
         self,
@@ -4126,16 +4147,17 @@ class MissionPlugin:
                 assert session is not None
                 if self._blueprint is not None:
                     await self._refresh_blueprint_targets((target,))
+                direct_joint_diagnostics: Mapping[str, object] | None = None
                 if isinstance(motion, JointMotion):
-                    from fastsim_plugin_mission.task.motions.joint_policy import resolve_joint_motion
-
-                    rows, _policy = resolve_joint_motion(motion, target.joint_ids, target.positions)
-                    authored = dict(zip(target.joint_ids, rows[0], strict=True))
-                    commanded_positions = tuple(
-                        authored.get(joint_id, current)
-                        for joint_id, current in zip(target.joint_ids, target.positions, strict=True)
+                    if self._blueprint_scene_query is None:
+                        raise PluginContractError("direct joint commands require scene.query bounds")
+                    commanded_positions, policy, corrections = self._bounded_direct_joint_endpoint(
+                        self._blueprint_scene_query.catalog(), target, motion, target.positions,
                     )
                     path = (target.positions, commanded_positions)
+                    direct_joint_diagnostics = self._direct_joint_command_diagnostic(
+                        target, path, policy, corrections,
+                    )
                 elif isinstance(motion, NavigationMotion):
                     if motion.solver_profile is None:
                         wrapped = self._navigation_joint_positions(target, motion)
@@ -4168,6 +4190,7 @@ class MissionPlugin:
                     ordinal=ordinal,
                     motion_name=motion.name,
                     interval_s=interval_s,
+                    joint_diagnostics=direct_joint_diagnostics,
                 )
             self._execution_state = MissionExecutionState.POSTPROCESSING
             self._publish(
@@ -4758,7 +4781,6 @@ class MissionPlugin:
                 )
                 path: tuple[tuple[float, ...], ...]
                 if isinstance(motion, JointMotion):
-                    from fastsim_plugin_mission.task.motions.joint_policy import resolve_joint_motion
                     captured_motion = motion
                     if physical_hold_joint_ids:
                         # A hold replaces a previous drive target at this
@@ -4768,11 +4790,12 @@ class MissionPlugin:
                         captured_motion = replace(motion, joints={
                             **motion.joints, **{name: current[name] for name in physical_hold_joint_ids},
                         })
-                    rows, _policy = resolve_joint_motion(captured_motion, live.joint_ids, live.positions)
-                    authored = dict(zip(live.joint_ids, rows[0], strict=True))
-                    positions = tuple(
-                        authored.get(joint_id, current)
-                        for joint_id, current in zip(live.joint_ids, live.positions, strict=True)
+                    positions, direct_policy, hold_corrections = self._bounded_direct_joint_endpoint(
+                        source.view.planning.scene_catalog, target, captured_motion, live.positions,
+                        preserve_exact_holds=bool(
+                            physical_hold_joint_ids or physical_admission is not None
+                            or _release_reference_owner is not None
+                        ),
                     )
                     path = (live.positions, positions)
                 else:
@@ -4833,8 +4856,10 @@ class MissionPlugin:
                         # the capture still closes through the usual finally.
                         raise _AppliedReleaseHoldRetained
                     captured_motion = replace(captured_motion, joints=admitted_joints)
-                    rows, _policy = resolve_joint_motion(captured_motion, live.joint_ids, live.positions)
-                    positions = rows[0]
+                    positions, direct_policy, hold_corrections = self._bounded_direct_joint_endpoint(
+                        source.view.planning.scene_catalog, target, captured_motion, live.positions,
+                        preserve_exact_holds=True,
+                    )
                     path = (live.positions, positions)
                     if isinstance(admitted, _ReleaseReferenceTargets):
                         if (reference_session is None or self._session is not reference_session
@@ -4884,6 +4909,12 @@ class MissionPlugin:
                     "duration_s": timing.interval_s * (len(path) - 1),
                     "missing_velocity_limits": timing.missing_velocity_limits,
                     "missing_limit_policy": "authored-duration",
+                    **({"direct_joint_command": self._direct_joint_command_diagnostic(
+                        target, path, direct_policy, hold_corrections,
+                        capture_id=source.view.planning.capture_id,
+                        generation=source.view.planning.generation,
+                        sim_tick=source.view.planning.publication.sim_tick,
+                    )} if isinstance(motion, JointMotion) else {}),
                 })
                 dt = timing.interval_s
                 result = await client.control.joints(
@@ -5538,7 +5569,10 @@ class MissionPlugin:
             )
 
         pose_target = motion.target if isinstance(motion, PoseMotion) else motion
-        return evaluate_target_chain(pose_target, roots, relations_for)
+        return evaluate_target_chain(
+            pose_target, roots, relations_for,
+            world_offset_transform=lambda position: Transform(position),
+        )
 
     def _logical_payload_bindings(
         self, planning: PlanningCaptureView, target: _MissionTargetState,
@@ -6995,8 +7029,7 @@ class MissionPlugin:
         if motion.solver_profile is not None and self._blueprint_scene_query is not None:
             backend = self._motion_solver(motion)
             if backend.motion is not None:
-                names = tuple(name for name in self._solver_carrier_for(motion.solver_profile, target)
-                              if name not in backend.motion.lock_joints)
+                names = self._controlled_carrier_for(motion.solver_profile, target, backend.motion.lock_joints)
                 if names:
                     if len(names) != 3:
                         raise PluginContractError("Planned carrier requires exactly three ordered axes")
@@ -7102,9 +7135,7 @@ class MissionPlugin:
         if withdrawal and solver_backend.backend != "curobo":
             raise PluginContractError("withdrawal requires collision-aware curobo planning")
         assert solver_backend.motion is not None
-        planned_carrier_joint_ids = tuple(
-            name for name in self._solver_carrier_for(profile, target) if name not in solver_backend.motion.lock_joints
-        )
+        planned_carrier_joint_ids = self._controlled_carrier_for(profile, target, solver_backend.motion.lock_joints)
         solver_carrier_joint_ids = self._solver_carrier_for(profile, target)
         curobo_config = cast(CuroboConfig, solver_backend.config)
         motion_plan_options = MotionPlanOptions(
@@ -7277,6 +7308,19 @@ class MissionPlugin:
                         )
                         if isinstance(applied, SolverErr):
                             raise PluginContractError(f"manipulation yaw limits rejected: {applied.error.message}")
+                physical_motion_configuration = solver_backend.motion.capture(
+                    dict(zip(start.joint_names, start.position, strict=True)),
+                )
+                if physical_yaw_bounds is not None:
+                    physical_motion_configuration = replace(
+                        physical_motion_configuration, position_bounds={yaw_name: bounds},
+                    )
+                derivative_projection = self._configure_planar_derivative_configuration(
+                    profile, physical_motion_configuration, start.joint_names,
+                    solver_carrier_joint_ids, carrier_anchor,
+                )
+                # Every next C0 capture reinstalls the immutable authored profile
+                # through _captured_locked_joint_evidence before deriving its box.
                 selected_candidates: tuple[PoseEntry, ...] = ()
                 goal: JointState | None = None
                 request: JointPlanRequest | PosePlanRequest
@@ -7481,6 +7525,7 @@ class MissionPlugin:
                     goal=goal if posture_plan is None else None,
                     solver_profile=profile,
                     planned_carrier_joint_ids=planned_carrier_joint_ids,
+                    locked_joint_ids=solver_backend.motion.lock_joints,
                     tolerance=tolerance,
                 )
                 reference_start: JointState | None = None
@@ -7532,6 +7577,9 @@ class MissionPlugin:
                     if carrier_anchor is not None
                     else solver_trajectory
                 )
+                physical_derivative_validation = self._validate_planar_physical_derivatives(
+                    trajectory, physical_motion_configuration, solver_carrier_joint_ids, carrier_anchor,
+                )
                 control_trajectory = self._control_trajectory(
                     trajectory,
                     target,
@@ -7581,6 +7629,8 @@ class MissionPlugin:
                     "transition": plan.diagnostics.get("transition"),
                     "collision_policy": self._collision_policy_evidence(request.collision_policy),
                     "allow_boundary_collision": request.allow_boundary_collision,
+                    "planar_derivative_projection": derivative_projection,
+                    "physical_derivative_validation": physical_derivative_validation,
                     "carrier_mode": carrier_mode,
                     "physical_base_control_submission": physical_base_control_submission,
                     "solver_joint_ids": trajectory.joint_names,
@@ -8131,7 +8181,11 @@ class MissionPlugin:
         carrier_joint_ids = (
             tuple(joint_id for joint_id in embedded.joint_ids if joint_id in locked) if embedded is not None else ()
         )
-        if carrier_joint_ids and (embedded is None or carrier_joint_ids != embedded.joint_ids):
+        xy_only = (
+            declaration.backend == "curobo" and embedded is not None
+            and carrier_joint_ids == embedded.joint_ids[2:]
+        )
+        if carrier_joint_ids and (embedded is None or carrier_joint_ids != embedded.joint_ids) and not xy_only:
             raise PluginContractError(
                 f"Mission arm solver profile {solver_profile!r} lost its complete frozen-carrier overlay"
             )
@@ -8196,6 +8250,7 @@ class MissionPlugin:
             dict(zip(joint_ids, positions, strict=True)),
             joint_ids,
             carrier_joint_ids,
+            rejection_event=self._publish,
         )
         non_carrier_velocity_outliers: list[str] = []
         for joint_id, expected, observed, velocity, unit, catalog_unit in zip(
@@ -8285,7 +8340,10 @@ class MissionPlugin:
         overlay_positions = tuple(locked[name] for name in joint_ids)
         if embedded is not None and carrier_joint_ids:
             carrier_units = tuple(position_units[joint_ids.index(joint_id)] for joint_id in carrier_joint_ids)
-            if carrier_units != embedded.position_units:
+            expected_units = tuple(
+                embedded.position_units[embedded.joint_ids.index(name)] for name in carrier_joint_ids
+            )
+            if carrier_units != expected_units:
                 raise PluginContractError(
                     "public planning capture frozen-carrier units differ from the embedded-base declaration"
                 )
@@ -8556,6 +8614,117 @@ class MissionPlugin:
         )
         return rebased_projection, normalized_start, anchor
 
+    @staticmethod
+    def _project_planar_derivative_configuration(
+        configuration: MotionConfiguration,
+        joint_names: tuple[str, ...],
+        carrier_joint_ids: tuple[str, ...],
+        anchor: tuple[float, float, float] | None,
+    ) -> tuple[MotionConfiguration, dict[str, object]]:
+        """Contain the local XY derivative box in the original physical box."""
+        configuration.validate_joints(joint_names)
+        if anchor is None:
+            return configuration, {"rebased": False}
+        if len(carrier_joint_ids) != 3 or joint_names[:3] != carrier_joint_ids:
+            raise PluginContractError("derivative projection requires the ordered carrier prefix")
+        mapping = PlanarMapping((0.0, 0.0, anchor[2]))
+        columns = tuple(mapping.derivative_to_parent(row)[:2]
+                        for row in ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0)))
+        coefficients = tuple(tuple(Fraction.from_float(abs(columns[j][i])) for j in range(2))
+                             for i in range(2))
+
+        def native_interior(value: Fraction) -> float:
+            try:
+                represented = struct.unpack("!f", struct.pack("!f", float(value)))[0]
+            except (OverflowError, struct.error) as error:
+                raise PluginContractError("projected derivative cap is not binary32 representable") from error
+            if not math.isfinite(represented) or represented <= 0.0:
+                raise PluginContractError("projected derivative cap has no positive binary32 interior")
+            if Fraction.from_float(represented) > value:
+                bits = struct.unpack("!I", struct.pack("!f", represented))[0]
+                represented = struct.unpack("!f", struct.pack("!I", bits - 1))[0]
+            if represented <= 0.0:
+                raise PluginContractError("projected derivative cap has no positive binary32 interior")
+            return cast(float, represented)
+
+        updates = {}
+        quantities: dict[str, dict[str, object]] = {}
+        xy = carrier_joint_ids[:2]
+        for quantity in ("velocity", "acceleration", "jerk"):
+            field_name = quantity + "_limits"
+            physical = getattr(configuration, field_name)
+            if not physical:
+                quantities[quantity] = {"explicit_caps": False}
+                continue
+            caps = tuple(Fraction(physical[name]) for name in xy)
+            extents = tuple(sum((coefficients[i][j] * caps[j] for j in range(2)), Fraction())
+                            for i in range(2))
+            scale = min(Fraction(1), *(caps[i] / extents[i] for i in range(2)))
+            local = tuple(native_interior(cap * scale) for cap in caps)
+            # Exact fractions of the actual float rotation and native caps prove
+            # containment without snapping near-zero/quarter-turn coefficients.
+            if any(sum((coefficients[i][j] * Fraction.from_float(local[j]) for j in range(2)),
+                       Fraction()) > caps[i] for i in range(2)):
+                raise PluginContractError("projected derivative box exceeds original physical caps")
+            updates[field_name] = dict(physical) | dict(zip(xy, local, strict=True))
+            quantities[quantity] = {"explicit_caps": True,
+                "physical_xy_caps": {name: physical[name] for name in xy},
+                "numerical_xy_caps": dict(zip(xy, local, strict=True)),
+                "exact_float_coefficient_containment_verified": True}
+        return replace(configuration, **updates), {"rebased": True,
+            "physical_xy_joint_ids": xy, "anchor_yaw": anchor[2],
+            "numerical_to_physical_xy_columns": columns, "quantities": quantities,
+            "physical_caps_relaxed": False, "authored_profile_changed": False}
+
+    def _configure_planar_derivative_configuration(
+        self, solver_profile: str, configuration: MotionConfiguration,
+        joint_names: tuple[str, ...], carrier_joint_ids: tuple[str, ...],
+        anchor: tuple[float, float, float] | None,
+    ) -> dict[str, object]:
+        local, evidence = self._project_planar_derivative_configuration(
+            configuration, joint_names, carrier_joint_ids, anchor,
+        )
+        if anchor is not None:
+            if self._solver_session is None:
+                raise PluginContractError("Mission arm solver session is unavailable")
+            applied = self._solver_session.configure_motion(solver_profile, local)
+            if isinstance(applied, SolverErr):
+                raise PluginContractError(f"projected derivative configuration rejected: {applied.error.message}")
+        return evidence
+
+    @staticmethod
+    def _validate_planar_physical_derivatives(
+        trajectory: JointTrajectory,
+        configuration: MotionConfiguration,
+        carrier_joint_ids: tuple[str, ...],
+        anchor: tuple[float, float, float] | None,
+    ) -> dict[str, object]:
+        """Check returned physical XY derivatives before any control submission."""
+        if anchor is None:
+            return {"rebased": False}
+        xy = carrier_joint_ids[:2]
+        if len(carrier_joint_ids) != 3 or trajectory.joint_names[:3] != carrier_joint_ids:
+            raise PluginContractError("physical derivative validation lost its carrier prefix")
+        checked: dict[str, dict[str, object]] = {}
+        for quantity in ("velocity", "acceleration", "jerk"):
+            caps = getattr(configuration, quantity + "_limits")
+            if not caps:
+                checked[quantity] = {"explicit_caps": False}
+                continue
+            rows = getattr(trajectory, quantity)
+            if rows is None:
+                raise PluginContractError("rebased trajectory omitted capped physical " + quantity)
+            maxima = dict.fromkeys(xy, 0.0)
+            for row in rows:
+                for index, name in enumerate(xy):
+                    maximum = abs(row[index])
+                    if maximum > caps[name]:
+                        raise PluginContractError("restored physical " + quantity + " cap exceeded: " + name)
+                    maxima[name] = max(maxima[name], maximum)
+            checked[quantity] = {"explicit_caps": True, "maximum_physical_xy": maxima,
+                                 "within_original_physical_caps": True}
+        return {"rebased": True, "quantities": checked}
+
     @classmethod
     def _restore_planar_base_trajectory(
         cls,
@@ -8631,8 +8800,17 @@ class MissionPlugin:
         excluded_joints: tuple[str, ...],
     ) -> dict[str, tuple[float | None, float | None]]:
         """Read physical hold bounds without changing the public capture."""
+        return MissionPlugin._catalog_hold_bounds(planning.scene_catalog, target, held_joints, excluded_joints)
+
+    @staticmethod
+    def _catalog_hold_bounds(
+        catalog: SceneCatalogSnapshot,
+        target: _MissionTargetState,
+        held_joints: tuple[str, ...],
+        excluded_joints: tuple[str, ...],
+    ) -> dict[str, tuple[float | None, float | None]]:
         articulations = tuple(
-            item for item in planning.scene_catalog.articulations if item.entity_id == target.entity_id
+            item for item in catalog.articulations if item.entity_id == target.entity_id
         )
         if len(articulations) != 1:
             raise PluginContractError("captured hold correction requires one exact articulation")
@@ -8654,6 +8832,85 @@ class MissionPlugin:
         return bounds
 
     @classmethod
+    def _bounded_direct_joint_endpoint(
+        cls,
+        catalog: SceneCatalogSnapshot,
+        target: _MissionTargetState,
+        motion: JointMotion,
+        start: tuple[float, ...],
+        *,
+        preserve_exact_holds: bool = False,
+    ) -> tuple[tuple[float, ...], ResolvedJointPolicy, tuple[CapturedHoldCorrection, ...]]:
+        """Bound future omitted holds while retaining the exact measured first frame."""
+        from .task.motions.joint_policy import resolve_joint_motion
+
+        rows, policy = resolve_joint_motion(motion, target.joint_ids, start)
+        if preserve_exact_holds:
+            # Release admission owns exact measured/request/reference segments.
+            # Keep its existing physical admission and SDK checks; this generic
+            # omitted-hold projection must not rewrite that separate contract.
+            return rows[0], policy, ()
+        bounds = cls._direct_joint_catalog_bounds(catalog, target, target.joint_ids)
+        try:
+            projected, corrections = project_captured_holds(
+                dict(zip(target.joint_ids, start, strict=True)), bounds, tuple(policy.held_positions),
+            )
+        except ValueError as error:
+            raise PluginContractError(f"captured hold numerical correction rejected: {error}") from error
+        endpoint = tuple(projected[name] if name in policy.held_positions else value
+                         for name, value in zip(target.joint_ids, rows[0], strict=True))
+        cls._require_direct_joint_bounds(dict(zip(target.joint_ids, endpoint, strict=True)), bounds)
+        return endpoint, policy, corrections
+
+    @classmethod
+    def _direct_joint_catalog_bounds(
+        cls, catalog: SceneCatalogSnapshot, target: _MissionTargetState, names: tuple[str, ...],
+    ) -> dict[str, tuple[float | None, float | None]]:
+        bounds = cls._catalog_hold_bounds(catalog, target, names, ())
+        joints = next(item for item in catalog.articulations if item.entity_id == target.entity_id).joints
+        catalog_units = {joint.authored_name: joint.position_unit for joint in joints}
+        target_units = dict(zip(target.joint_ids, target.position_units, strict=True))
+        if any(catalog_units[name] != target_units[name] for name in names):
+            raise PluginContractError("direct joint command units differ from exact physical catalog")
+        for name, (lower, upper) in bounds.items():
+            if (any(bound is not None and (isinstance(bound, bool) or not isinstance(bound, (int, float))
+                                          or not math.isfinite(bound)) for bound in (lower, upper))
+                    or (lower is not None and upper is not None and lower > upper)):
+                raise PluginContractError(f"direct joint command requires valid physical bounds: {name}")
+        return bounds
+
+    @staticmethod
+    def _require_direct_joint_bounds(
+        values: Mapping[str, float], bounds: Mapping[str, tuple[float | None, float | None]],
+    ) -> None:
+        for name, value in values.items():
+            lower, upper = bounds[name]
+            if (lower is not None and value < lower) or (upper is not None and value > upper):
+                raise PluginContractError(f"direct joint target exceeds physical bounds: {name}")
+
+    @staticmethod
+    def _direct_joint_command_diagnostic(
+        target: _MissionTargetState,
+        path: tuple[tuple[float, ...], ...],
+        policy: ResolvedJointPolicy,
+        corrections: tuple[CapturedHoldCorrection, ...],
+        *,
+        capture_id: str | None = None,
+        generation: int | None = None,
+        sim_tick: int | None = None,
+    ) -> dict[str, object]:
+        """Keep bounded pre-submission evidence even if the SDK rejects control."""
+        if len(path) != 2:
+            raise PluginContractError("direct joint command diagnostic requires its exact two-frame path")
+        return {
+            "capture_id": capture_id, "generation": generation, "sim_tick": sim_tick,
+            "axes": target.joint_ids, "position_units": target.position_units, "path": path,
+            "held_joints": tuple(policy.held_positions), "free_joints": policy.free_joints,
+            "target_joints": tuple(policy.targets), "corrections": tuple(asdict(item) for item in corrections),
+            "physical_state_changed": False,
+        }
+
+    @classmethod
     def _project_captured_hold_positions(
         cls,
         planning: PlanningCaptureView,
@@ -8661,6 +8918,8 @@ class MissionPlugin:
         positions: Mapping[str, float],
         held_joints: tuple[str, ...],
         carrier_joint_ids: tuple[str, ...],
+        *,
+        rejection_event: Callable[[str, dict[str, object]], object] | None = None,
     ) -> tuple[dict[str, float], tuple[CapturedHoldCorrection, ...]]:
         try:
             return project_captured_holds(
@@ -8669,8 +8928,76 @@ class MissionPlugin:
                 held_joints,
                 excluded_joints=carrier_joint_ids,
             )
+        except _CapturedHoldBudgetExceeded as error:
+            diagnostic = cls._captured_hold_rejection_diagnostic(
+                planning, target, positions, held_joints, carrier_joint_ids, error,
+            )
+            if rejection_event is not None:
+                try:
+                    rejection_event("mission.captured_hold.rejected", diagnostic)
+                except Exception as publication_error:
+                    diagnostic["event_publication_error"] = {
+                        "type": type(publication_error).__name__, "message": str(publication_error),
+                    }
+                    error.add_note(f"captured hold rejection event could not be published: {publication_error}")
+            logging.getLogger(__name__).warning(
+                "Mission captured hold rejection %s", json.dumps(diagnostic, separators=(",", ":")),
+            )
+            summary = {key: value for key, value in diagnostic.items()
+                       if key not in {"captured_physical_axes", "projection_input_positions"}}
+            raise PluginContractError(
+                f"captured hold numerical correction rejected: {error}; "
+                f"capture_rejection={json.dumps(summary, separators=(',', ':'))}",
+            ) from error
         except ValueError as error:
             raise PluginContractError(f"captured hold numerical correction rejected: {error}") from error
+
+    @staticmethod
+    def _captured_hold_rejection_diagnostic(
+        planning: PlanningCaptureView,
+        target: _MissionTargetState,
+        positions: Mapping[str, float],
+        held_joints: tuple[str, ...],
+        excluded_joints: tuple[str, ...],
+        error: _CapturedHoldBudgetExceeded,
+    ) -> dict[str, object]:
+        """Use this failed call's capture only; never query a replacement state."""
+        rejection = error.rejection
+        capture_id = getattr(planning, "capture_id", None)
+        generation = getattr(planning, "generation", None)
+        sim_tick = getattr(getattr(planning, "publication", None), "sim_tick", None)
+        diagnostic: dict[str, object] = {
+            "schema_version": "fastsim-mission-captured-hold-rejection/1",
+            "capture_id": capture_id, "generation": generation, "sim_tick": sim_tick,
+            "entity_id": target.entity_id, "group": getattr(target, "group", None),
+            "capture_context_complete": all(value is not None for value in (capture_id, generation, sim_tick)),
+            "rejection": {
+                "joint_id": rejection.joint_id, "original_position": rejection.original_position,
+                "boundary_position": rejection.corrected_position, "delta_si": rejection.delta_si,
+                "budget_si": rejection.budget_si, "lower": rejection.lower, "upper": rejection.upper,
+                "projection_role": "held", "projection_excluded": False,
+                "physical_actuation_role": "unclassified",
+            },
+            "physical_state_changed": False,
+        }
+        diagnostic["captured_physical_axes"] = ()
+        try:
+            catalog = next(item for item in planning.scene_catalog.articulations if item.entity_id == target.entity_id)
+            by_id = {joint.joint_id: joint for joint in catalog.joints}
+            state = next(item for item in planning.scene_state.articulation_states
+                         if item.entity_id == target.entity_id)
+            diagnostic["captured_physical_axes"] = tuple({
+                "joint_id": name, "name": by_id[name].authored_name, "position": value, "position_unit": unit,
+                "projection_role": ("excluded_carrier" if by_id[name].authored_name in excluded_joints else
+                                    "held" if by_id[name].authored_name in held_joints else "not_projected"),
+            } for name, value, unit in zip(state.joint_ids, state.positions, state.position_units, strict=True))
+        except (AttributeError, KeyError, StopIteration, TypeError, ValueError) as diagnostic_error:
+            # Supplemental metadata must never replace the original budget rejection.
+            diagnostic["capture_axes_error"] = {
+                "type": type(diagnostic_error).__name__, "message": str(diagnostic_error),
+            }
+        diagnostic["projection_input_positions"] = dict(positions)
+        return diagnostic
 
     @classmethod
     def _numerical_captured_hold_state(
@@ -9053,6 +9380,7 @@ class MissionPlugin:
         goal: JointState | None,
         solver_profile: str,
         planned_carrier_joint_ids: tuple[str, ...] = (),
+        locked_joint_ids: tuple[str, ...] = (),
         tolerance: float,
     ) -> None:
         if trajectory.frame_id != start.frame_id or trajectory.joint_names != start.joint_names:
@@ -9073,6 +9401,13 @@ class MissionPlugin:
             raise PluginContractError(
                 f"Mission arm solver {solver_profile!r} trajectory does not reach the authored joint goal"
             )
+        for index, name in enumerate(trajectory.joint_names):
+            if name in locked_joint_ids and any(
+                abs(row[index] - start.position[index]) > tolerance for row in trajectory.position
+            ):
+                raise PluginContractError(
+                    f"Mission arm solver {solver_profile!r} trajectory moves locked joint {name!r}"
+                )
         if planned_carrier_joint_ids:
             if (
                 len(planned_carrier_joint_ids) != 3
@@ -9200,9 +9535,7 @@ class MissionPlugin:
     ) -> ControlChunk:
         if trajectory.joint_names != target.joint_ids:
             raise PluginContractError("sealed arm trajectory differs from the granted arm axes")
-        planned_carrier_joint_ids = tuple(
-            name for name in self._solver_carrier_for(solver_profile, target) if name not in locked_evidence.joint_ids
-        )
+        planned_carrier_joint_ids = self._controlled_carrier_for(solver_profile, target, locked_evidence.joint_ids)
         physical_base_control_submission = "atomic_with_arm" if planned_carrier_joint_ids else "none"
         if planned_carrier_joint_ids and (
             planned_carrier_c0_evidence is None
@@ -9627,9 +9960,7 @@ class MissionPlugin:
         ordinal: int,
         attempt: int,
     ) -> None:
-        planned_carrier_joint_ids = tuple(
-            name for name in self._solver_carrier_for(solver_profile, target) if name not in evidence.joint_ids
-        )
+        planned_carrier_joint_ids = self._controlled_carrier_for(solver_profile, target, evidence.joint_ids)
         self._publish(
             "mission.curobo.locked_state.verified",
             {
@@ -12333,6 +12664,7 @@ class MissionPlugin:
         ordinal: int,
         motion_name: str,
         interval_s: float | None = None,
+        joint_diagnostics: Mapping[str, object] | None = None,
     ) -> ChunkResult:
         context = await session.observe(self._motion_timeout_s)
         if self._blueprint_generation is not None and context.generation != self._blueprint_generation:
@@ -12370,6 +12702,11 @@ class MissionPlugin:
                 "duration_s": timing.interval_s * (len(path) - 1),
                 "missing_velocity_limits": timing.missing_velocity_limits,
                 "missing_limit_policy": "authored-duration",
+                **({"direct_joint_command": {
+                    **joint_diagnostics,
+                    "generation": context.generation,
+                    "sim_tick": context.observation_ref.sim_tick,
+                }} if joint_diagnostics is not None else {}),
             },
         )
         interval = timing.interval_s
@@ -12770,6 +13107,17 @@ class MissionPlugin:
             )
             for key, descriptor in used.items()
         }
+        literal_motions = tuple(motion for action in _program_units(task) for motion in action.motion_list
+                                if isinstance(motion, JointMotion) and motion.joints)
+        if literal_motions:
+            if self._blueprint_scene_query is None:
+                raise PluginContractError("joint literal preflight requires the public scene.query catalog")
+            catalog = self._blueprint_scene_query.catalog()
+            for motion in literal_motions:
+                descriptor = self._motion_descriptor(motion, tuple(targets.descriptors))
+                target = states[motion.robot, descriptor.resource_group]
+                bounds = self._direct_joint_catalog_bounds(catalog, target, tuple(motion.joints))
+                self._require_direct_joint_bounds(motion.joints, bounds)
         return navigation_groups, states
 
     @staticmethod
@@ -13053,6 +13401,8 @@ class _BlueprintDriver:
         self._program = program
 
     def resources(self, node: BlueprintNode, config: Mapping[str, object]) -> tuple[str, ...]:
+        if node.kind == 'simulation_wait':
+            return ()
         if node.kind == "checkpoint":
             return ("checkpoint:world",)
         return self._plugin._blueprint_resources(self._program.for_node(node.scope[:1], node.id, config))
@@ -13063,6 +13413,15 @@ class _BlueprintDriver:
         config: Mapping[str, object],
         invocation_id: str,
     ) -> Mapping[str, object]:
+        if node.kind == 'simulation_wait':
+            from .simulation_wait import wait_simulation_duration
+
+            if self._plugin._simulation_wait_port is None:
+                raise PluginContractError('Simulation wait evidence port was not prepared')
+            return await wait_simulation_duration(
+                self._plugin._simulation_wait_port,
+                cast(float, config['duration_simulation_seconds']),
+                timeout_s=cast(float, config['timeout_s']))
         if node.kind == "checkpoint":
             return await execute_checkpoint(self._plugin, node, config)
         entries = self._program.for_node(node.scope[:1], node.id, config)

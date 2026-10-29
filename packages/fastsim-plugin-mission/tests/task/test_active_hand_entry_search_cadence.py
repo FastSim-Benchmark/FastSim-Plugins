@@ -117,6 +117,25 @@ def test_newly_stopped_angle_is_checked_once_without_extending_the_stall_deadlin
     assert len(calls) == 2 and (policy.last_progress, policy.stage_started) == (progress, stage)
 
 
+@pytest.mark.parametrize("direction", [-1., 1.])
+def test_late_stopped_angle_search_cannot_rescue_an_expired_pull(case, monkeypatch, direction):
+    policy, state = case
+    calls = rejected_routes(policy, monkeypatch, direction=direction)
+    fixtures.fixtures.update(policy, state)
+    step = max(policy.config.safe_distance, policy.config.alignment_tolerance_m)
+    stopped = moved(policy, state, 5*step, direction=direction)
+    fixtures.fixtures.update(policy, stopped)
+    progress = policy.last_progress
+    # Even an apparently clear proposal must not reset the expired stage by
+    # transitioning to settle before the ordinary no-progress refusal.
+    monkeypatch.setattr(door_entry_routes, "entry_routes",
+                        lambda *args, **kwargs: pytest.fail("expired pull must not search"))
+    expired = replace(stopped, timestamp=progress+max(5., 100*policy.config.dt)+.01)
+    with pytest.raises(RuntimeError, match="serial pull stalled"):
+        fixtures.fixtures.update(policy, expired)
+    assert len(calls) == 1 and policy.phase == "pull" and policy.last_progress == progress
+
+
 @pytest.mark.parametrize("change", ["robot", "obstacle", "permission"])
 def test_existing_world_recovery_bypasses_the_active_proposal_spacing(case, monkeypatch, change):
     policy, state = case

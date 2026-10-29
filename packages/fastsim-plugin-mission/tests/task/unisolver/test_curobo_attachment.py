@@ -1221,7 +1221,7 @@ def test_attachment_rejects_spheres_crossing_bottom_bound() -> None:
         backend._fit_attachment_spheres(_bindings(fit_spheres=bad_fit), payload, attachment, 16)
 
 
-@pytest.mark.parametrize('bound', [0.0, 0.001, 0.002])
+@pytest.mark.parametrize('bound', [0.0, 0.001, 0.002, 0.002001, 0.0149, 0.015])
 def test_attachment_bottom_budget_is_forwarded_and_checked(bound):
     def bounded_fit(mesh, **kwargs):
         assert kwargs['max_bottom_protrusion_m'] == bound
@@ -1252,8 +1252,8 @@ def test_zero_bottom_budget_rejects_formerly_admitted_extra_protrusion():
         backend._fit_attachment_spheres(_bindings(fit_spheres=protruding_fit), payload, attachment, 16)
 
 
-@pytest.mark.parametrize('bound', [-.001, .002001, float('inf'), float('nan'), True, '0'])
-def test_attachment_bottom_budget_cannot_expand_or_be_non_numeric(bound):
+@pytest.mark.parametrize('bound', [-.001, .015001, float('inf'), float('nan'), True, False, '0'])
+def test_attachment_bottom_budget_cannot_exceed_public_cap_or_be_non_numeric(bound):
     with pytest.raises(ValueError, match='attached_object_max_bottom_protrusion_m'):
         CuroboConfig(robot_config=_robot_config(slots=16), attached_object_max_bottom_protrusion_m=bound)
 

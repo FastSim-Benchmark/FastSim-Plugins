@@ -118,7 +118,21 @@ def retime_transition(
                 raise ValueError("transition derivative limits must be positive and finite")
             difference = max((abs(row[index]) for row in rows), default=0.0)
             dt = max(dt, (difference / bound) ** (1.0 / order))
-    return replace(trajectory, dt=dt, velocity=None, acceleration=None, jerk=None)
+    ratio = trajectory.dt / dt
+
+    def rescaled(
+        rows: tuple[tuple[float, ...], ...] | None, order: int,
+    ) -> tuple[tuple[float, ...], ...] | None:
+        # Uniform time dilation preserves an existing returned derivative by
+        # the chain rule. Missing native arrays remain missing, never estimated.
+        if rows is None:
+            return None
+        factor = ratio ** order
+        return tuple(tuple(value * factor for value in row) for row in rows)
+
+    return replace(trajectory, dt=dt, velocity=rescaled(trajectory.velocity, 1),
+                   acceleration=rescaled(trajectory.acceleration, 2),
+                   jerk=rescaled(trajectory.jerk, 3))
 
 
 def plan_joint_transition(

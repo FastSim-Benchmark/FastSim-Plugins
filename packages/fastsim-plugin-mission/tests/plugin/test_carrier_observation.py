@@ -206,7 +206,7 @@ def test_motion_wrapper_always_closes_observer(failure):
 
         plugin = NS(_blueprint_scene_query=service, _carrier_observations=observations, _motion_timeout_s=60,
                     _motion_solver=lambda motion: NS(motion=NS(lock_joints=())),
-                    _solver_carrier_for=lambda profile, target: NAMES,
+                    _controlled_carrier_for=lambda profile, target, lock_joints: NAMES,
                     _retain_logical_payload_fence=lambda target: None,
                     _release_logical_payload_fence=lambda target: None,
                     _submit_profiled_arm_observed=submit)

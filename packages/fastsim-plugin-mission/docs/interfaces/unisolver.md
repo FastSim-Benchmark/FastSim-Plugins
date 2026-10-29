@@ -47,6 +47,13 @@ instance. Switching during a solve is rejected and switching clears every alias'
 planning context. An update failure invalidates the shared instance. Prepare and
 close run once per instance. See [runtime profiles](../reference/robot-configuration.md).
 
+The fixed-model `from_model()` factory differs from the structural profile factory
+above: its complete public model and joint layout stay resident, while
+`configure_motion()` may rebuild the private numerical planner when exact captured
+holds change. Rebuilding clears loaded world, payloads and attestations; planning
+requires the context to be reapplied. Identical holds with numeric limit updates
+reuse the planner. Results retain the complete joint layout and public FK model.
+
 - `fastsim_plugin_mission.task.unisolver.core`: frames, transforms, robot observations, collision values, errors,
   capabilities, `Result`, and backend registry.
 - `fastsim_plugin_mission.task.unisolver.arm`: backend-neutral arm requests, results, and protocols.

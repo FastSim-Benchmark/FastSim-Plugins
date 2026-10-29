@@ -738,7 +738,10 @@ rather than truncated.
 `attached_object_max_protrusion_m` to require a complete-volume cover and a
 verified outward-distance bound from cuRobo's public fitting API. Both this
 bound and `attached_object_max_bottom_protrusion_m` must exceed `1e-5` metres;
-the tighter bound applies. Mission rejects missing or inconsistent certificates
+the tighter bound applies. The bottom bound accepts finite numeric values in
+[0, 0.015] m and still defaults to 0.002 m. An explicit larger value permits
+more mesh-local bottom protrusion without changing contact tolerances or
+collision checks. Mission rejects missing or inconsistent certificates
 instead of accepting sampled quality metrics as coverage proof. This opt-in
 mode needs a cuRobo version exposing `SphereFitType.BOUNDED` and can require a
 larger explicit sphere budget. Unsupported geometry and exhausted capacities

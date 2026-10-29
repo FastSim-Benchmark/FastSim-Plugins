@@ -531,6 +531,7 @@ class RevoluteDoorExecution:
             "phase_entered_sim_time_s": entered_at,
             "frame": frame,
             "point_model_m": point.tolist(),
+            "current_point_model_m": tool_point.tolist(),
             "linear_velocity_model_m_s": velocity.tolist(),
             "angular_velocity_model_rad_s": omega.tolist(),
             "suppression": "goal_band" if goal_cap == 0 else "startup" if startup == 0 else None,
@@ -539,6 +540,28 @@ class RevoluteDoorExecution:
             return {**frame_targets, frame: PoseTarget(pose, np.r_[velocity, omega])}, point_tasks
         return frame_targets, tuple(replace(item, velocity=velocity) if item is task else item
                                     for item in point_tasks)
+
+    def _active_hand_result_diagnostics(self, hinge: Any, axis: Any, velocity: Any) -> None:
+        """Distinguish the QP's achieved tangent from its requested derivative."""
+        import numpy as np
+
+        reference = self.diagnostics.get("active_hand_reference")
+        if reference is None or reference.get("phase") not in {"pull", "push"}:
+            return
+        point = np.asarray(reference["current_point_model_m"], dtype=float)
+        tangent = np.cross(axis, point-hinge.translation)
+        squared_radius = float(tangent@tangent)
+        frame = self.robot.model.getFrameId(reference["frame"])
+        actual = self.robot.point_jacobian(frame, point)@velocity
+        requested = reference["feedforward_angular_rate_rad_s"]
+        achieved = None if squared_radius <= 1e-24 else float(actual@tangent)/squared_radius
+        reference.update({
+            "numerical_point_velocity_model_m_s": actual.tolist(),
+            "numerical_tangential_angular_rate_rad_s": achieved,
+            "numerical_to_requested_rate_ratio": (
+                None if achieved is None or abs(requested) <= 1e-12 else achieved/requested
+            ),
+        })
 
     def _update_grasp_progress_lead(
         self, hinge: Any, axis: Any, reference_point: Any, current_tip: Any, retained: bool,
@@ -2959,6 +2982,7 @@ class RevoluteDoorExecution:
         )
         if result.velocity is None:
             raise RuntimeError(f"wholebody QP rejected: {result.status}; closest pair={result.closest_pair}")
+        self._active_hand_result_diagnostics(hinge, axis, result.velocity)
         nominal_reference_q = (self._nominal_reference(q, result.velocity) if self.serial_handoff else
                                pin.integrate(self.robot.model, q, result.velocity*self.config.dt))
         if self.serial_handoff:
@@ -3504,7 +3528,7 @@ _BASIC_EXECUTION_FUNCTIONS = tuple((name, getattr(RevoluteDoorExecution, name)) 
                                    ("step", "_step", "_basic_segment_scope", "_canonicalize_owned_captured_holds",
                                     "_opening_reference_cap", "_opening_lookahead", "_pull_grasp_lead_active",
                                     "_update_grasp_progress_lead", "_active_hand_targets",
-                                    "_active_hand_phase_diagnostics",
+                                    "_active_hand_result_diagnostics", "_active_hand_phase_diagnostics",
                                     "_canonicalize_owned_captured_hold_q", "_proposal_inactive_names",
                                     "_owned_hold_basic_authority", "_owned_hold_authority",
                                     "_synchronize_unowned_geometry", "_canonicalize_proposal_holds",

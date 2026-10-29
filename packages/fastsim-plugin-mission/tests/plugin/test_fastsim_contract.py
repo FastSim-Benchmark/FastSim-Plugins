@@ -1091,6 +1091,7 @@ def test_arm_solver_model_joint_layout_must_exactly_match_the_control_group() ->
     admitted = admit_behavior_task(freeze({"task": serial_task([action])}), task_name="mission")
     assert isinstance(admitted, Ok)
     plugin = bind_solver_model(plugin_factory().create(_binding()), names=("joint1", "joint2"))
+    plugin._blueprint_scene_query = JointScene(_Targets().descriptors)
     plugin._navigation_groups, plugin._targets = plugin._preflight_targets(
         admitted.value,
         _Targets(),
@@ -1169,6 +1170,7 @@ def test_arm_solver_model_itself_declares_active_base_axes() -> None:
     )
     targets = SimpleNamespace(descriptors=(base_descriptor,))
     plugin = bind_solver_model(plugin_factory().create(_binding()), names=("base_x", "base_y", "base_yaw"))
+    plugin._blueprint_scene_query = JointScene(targets.descriptors)
     plugin._navigation_groups, plugin._targets = plugin._preflight_targets(
         admitted.value,
         targets,
@@ -1210,6 +1212,7 @@ def test_arm_solver_model_can_atomically_plan_complete_manifest_base_axes() -> N
         _MOBILE_MANIPULATION_RIGHT_JOINTS
     )
     plugin = _mobile_curobo_plugin()
+    plugin._blueprint_scene_query = JointScene(targets.descriptors)
     plugin._navigation_groups, plugin._targets = plugin._preflight_targets(
         admitted.value,
         targets,
@@ -1547,6 +1550,7 @@ def test_planned_carrier_rejects_incomplete_or_inactive_manifest_base_layouts(
     assert isinstance(admitted, Ok)
     targets = _production_shaped_mobile_targets(joint_ids)
     plugin = bind_solver_model(_mobile_curobo_plugin(), names=joint_ids)
+    plugin._blueprint_scene_query = JointScene(targets.descriptors)
     plugin._navigation_groups, plugin._targets = plugin._preflight_targets(
         admitted.value,
         targets,
@@ -1570,14 +1574,16 @@ def test_planned_carrier_rejects_incomplete_or_inactive_manifest_base_layouts(
         plugin._validate_arm_solver_targets(admitted.value, session, targets)
 
 
-def test_planned_carrier_rejects_a_carrier_axis_that_remains_locked() -> None:
+@pytest.mark.parametrize('locks', [('base_yaw',), ('base_x',), ('base_y',), ('base_x', 'base_y')])
+def test_planned_carrier_accepts_only_xy_as_partial_curobo_axes(locks) -> None:
     admitted = admit_behavior_task(
         freeze({"task": serial_task([_mobile_manipulation_action()])}),
         task_name="mission",
     )
     assert isinstance(admitted, Ok)
     targets = _production_shaped_mobile_targets()
-    plugin = bind_solver_model(_mobile_curobo_plugin(), names=_MOBILE_MANIPULATION_RIGHT_JOINTS, locks=("base_yaw",))
+    plugin = bind_solver_model(_mobile_curobo_plugin(), names=_MOBILE_MANIPULATION_RIGHT_JOINTS, locks=locks)
+    plugin._blueprint_scene_query = JointScene(targets.descriptors)
     plugin._navigation_groups, plugin._targets = plugin._preflight_targets(
         admitted.value,
         targets,
@@ -1594,11 +1600,16 @@ def test_planned_carrier_rejects_a_carrier_axis_that_remains_locked() -> None:
     session = SimpleNamespace(
         arm_model_descriptor=lambda _profile: SolverOk(model),
         arm_joint_names=lambda _profile: SolverOk(model.joint_names),
-        arm_locked_joint_positions=lambda _profile: SolverOk((("base_yaw", 0.0),)),
+        arm_locked_joint_positions=lambda _profile: SolverOk(tuple((name, 0.0) for name in locks)),
     )
 
-    with pytest.raises(PluginContractError, match="lock or release the complete planar base"):
+    if locks == ('base_yaw',):
         plugin._validate_arm_solver_targets(admitted.value, session, targets)
+        assert all(value == _MOBILE_CARRIER_JOINTS for value in plugin._planned_carrier_joints.values())
+        assert plugin._solver_configuration.solvers[0].motion.lock_joints == locks
+    else:
+        with pytest.raises(PluginContractError, match="lock or release the complete planar base"):
+            plugin._validate_arm_solver_targets(admitted.value, session, targets)
 
 
 def test_prepare_uses_public_services_without_starting_control() -> None:

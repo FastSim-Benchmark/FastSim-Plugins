@@ -20,6 +20,16 @@ class CapturedHoldCorrection:
     upper: float | None
 
 
+class _CapturedHoldBudgetExceeded(ValueError):
+    """Retain the exact failed comparison without admitting a correction."""
+
+    def __init__(self, rejection: CapturedHoldCorrection) -> None:
+        self.rejection = rejection
+        super().__init__(
+            f"captured held position exceeds numerical correction budget: {rejection.joint_id}",
+        )
+
+
 def _finite_position(value: object) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
@@ -69,7 +79,9 @@ def project_captured_holds(
         budget = min(1e-6, 4 * 2**-23 * max(1.0, abs(boundary)))
         delta = boundary - original
         if abs(delta) > budget:
-            raise ValueError(f"captured held position exceeds numerical correction budget: {name}")
+            raise _CapturedHoldBudgetExceeded(
+                CapturedHoldCorrection(name, original, boundary, delta, budget, lower, upper),
+            )
         corrected[name] = boundary
         corrections.append(CapturedHoldCorrection(name, original, boundary, delta, budget, lower, upper))
     return corrected, tuple(corrections)

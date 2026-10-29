@@ -15,7 +15,7 @@ from fastsim.runtime import ObservationGenerationBarrier, ObservationSnapshot, S
 
 from fastsim_plugin_mission.evaluation.config import EvaluationProgram
 from fastsim_plugin_mission.evaluation.models import EvaluationError, EvaluationReadError, EvidenceStamp
-from fastsim_plugin_mission.evaluation.service import EvaluationService
+from fastsim_plugin_mission.evaluation.service import EvaluationService, EvaluationSource
 from fastsim_plugin_mission.evaluation_scene import SceneQueryEvaluationSource
 
 _Notification: TypeAlias = SceneDelta | ObservationSnapshot | ObservationGenerationBarrier
@@ -59,7 +59,7 @@ def _advanced(after: EvidenceStamp, current: EvidenceStamp) -> bool:
     return current.sim_tick > after.sim_tick and current.sequence > after.sequence
 
 
-class SceneQueryEvaluationPort(EvaluationService):
+class SceneQueryEvidencePort:
     """Use notifications only to wake a fresh SceneQuery metric read.
 
     ``observations`` supplies committed tick notifications, even if channel
@@ -71,7 +71,6 @@ class SceneQueryEvaluationPort(EvaluationService):
 
     def __init__(
         self,
-        program: EvaluationProgram,
         scene_query: SceneQueryService,
         *,
         observations: ScopedObservationService | None = None,
@@ -87,19 +86,12 @@ class SceneQueryEvaluationPort(EvaluationService):
             expected_generation=expected_generation,
             clock_ns=clock_ns,
         )
-        super().__init__(program, source)
+        self.source: EvaluationSource = source
         self._scene_query = scene_query
         self._observations = observations
         self._max_age_s = max_age_s
         self._expected_run_id = expected_run_id
         self._clock_ns = clock_ns
-
-    def after_restore(self, generation: int) -> SceneQueryEvaluationPort:
-        """Create a fresh evidence source after an explicitly settled world restore."""
-        return SceneQueryEvaluationPort(
-            self.program, self._scene_query, observations=self._observations, max_age_s=self._max_age_s,
-            expected_run_id=self._expected_run_id, expected_generation=generation, clock_ns=self._clock_ns,
-        )
 
     @property
     def supports_tick_notifications(self) -> bool:
@@ -186,4 +178,26 @@ class SceneQueryEvaluationPort(EvaluationService):
             subscription.close()
 
 
-__all__ = ["SceneQueryEvaluationPort"]
+class SceneQueryEvaluationPort(SceneQueryEvidencePort, EvaluationService):
+    """Metric execution and notifications share one fenced evidence source."""
+
+    def __init__(
+        self, program: EvaluationProgram, scene_query: SceneQueryService, *,
+        observations: ScopedObservationService | None = None, max_age_s: float = 0.25,
+        expected_run_id: str | None = None, expected_generation: int | None = None,
+        clock_ns: Callable[[], int] = time.monotonic_ns,
+    ) -> None:
+        SceneQueryEvidencePort.__init__(
+            self, scene_query, observations=observations, max_age_s=max_age_s,
+            expected_run_id=expected_run_id, expected_generation=expected_generation, clock_ns=clock_ns,
+        )
+        EvaluationService.__init__(self, program, self.source)
+
+    def after_restore(self, generation: int) -> SceneQueryEvaluationPort:
+        """Create a fresh evidence source after an explicitly settled world restore."""
+        return SceneQueryEvaluationPort(
+            self.program, self._scene_query, observations=self._observations, max_age_s=self._max_age_s,
+            expected_run_id=self._expected_run_id, expected_generation=generation, clock_ns=self._clock_ns,
+        )
+
+__all__ = ["SceneQueryEvaluationPort", "SceneQueryEvidencePort"]

@@ -68,6 +68,27 @@ Posture migration](goalsets.md). Overlapping declarations are rejected. Direct i
 leave free coordinates at their captured value. Lula's Mission adapter continues
 to support PoseMotion only; this policy does not add joint-trajectory capability.
 
+For ordinary unprofiled joint commands, the measured first frame and source
+snapshot remain unchanged. A future omitted `hold_current` coordinate that is
+just outside the captured physical catalog bounds uses the existing captured-hold
+roundoff budget to command the unchanged boundary. Larger excursions fail.
+Explicit targets, including targets equal to the measurement, are never
+clipped; free coordinates are never converted into holds. Every future endpoint
+must satisfy the exact physical bounds. The same rule applies with and without
+world capture. Pre-submission timing diagnostics retain the exact two-frame
+command, joint roles, SI units, source identity and any corrections, including
+when control fails. Physical release admission, explicit release holds and
+continuous applied-reference transactions retain their separate exact segment
+and ownership checks and do not use this ordinary omitted-hold projection.
+
+During runtime `prepare`, Mission also checks every expanded joint Motion's
+explicit absolute literals against the current public `scene.query` catalog,
+including later stages and joints outside the selected solver coordinates.
+Invalid literals fail before any control submission. This does not resolve
+future captures, GoalSet samples, relative goals or IK, and is not a claim that
+offline compilation or publication has checked the simulator's effective bounds.
+Execution-time capture, planning and control revalidation remain required.
+
 Navigation requires explicit freedom, normally all three base coordinates.
 The SE(2) route generator is unchanged: the adapter validates captured holds on
 the resulting sampled trajectory before submission and rejects routes that move

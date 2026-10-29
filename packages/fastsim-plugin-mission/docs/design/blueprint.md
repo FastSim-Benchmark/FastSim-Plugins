@@ -9,6 +9,29 @@ owned by FastSim's public scene, control, capture and checkpoint services.
 
 ## Flat nodes and named outlets
 
+`simulation_wait` waits for committed simulation time without sending controls:
+
+```yaml
+brew:
+  kind: simulation_wait
+  duration_simulation_seconds: 30
+  timeout_s: 600
+  next:
+    success: [press_stop]
+```
+
+Duration must be positive and at most 86400 simulation seconds. An explicit
+positive wall-clock `timeout_s` is required, bounded by the task's timeout.
+The node captures simulation time when dispatched and completes on the first
+fresh publication at or beyond that duration. Paused physics adds no time;
+publication gaps can delay completion. Public `scene.query` and `observations`
+provide evidence; run/generation changes and regressing evidence fail the node.
+Subscriptions close on completion, failure, timeout or cancellation. No metric
+configuration is needed. Results record start/end/elapsed simulation time,
+generation and publication sequences. Dispatcher pause prevents new nodes;
+it does not pause physics or an active wait. Serial Action settling permits
+interleaved waits; physical checkpoint resume still requires Action-only chains.
+
 Nodes are keyed directly under `task`. Reserved metadata keys are `schema`, `name`,
 `entry`, `inputs`, `outputs`, `limits` and `subgraphs`. Node IDs use
 `[A-Za-z_][A-Za-z0-9_-]{0,127}` and cannot use metadata names. Subgraph definitions

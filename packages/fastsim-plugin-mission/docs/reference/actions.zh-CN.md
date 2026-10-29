@@ -222,7 +222,8 @@ transition:
 ## 共用 pose 表达
 
 `move`、`pick`、`place`、`insert`、`click` 的 `pose` 均使用现有 `PoseTarget`：
-`name`、根 `pose` 和 `trans` 链。坐标系、候选、外部候选源和变换顺序保持原契约。
+`name`、根 `pose` 和 `trans` 链，以及可选的 `world_offset_m`。坐标系、候选、
+外部候选源和变换顺序保持原契约。
 四元数为 WXYZ，长度为米。Action 不另外接受 object 或 grasp_pose 字段。
 
 ```yaml
@@ -245,6 +246,44 @@ action:
           quaternion: [1, 0, 0, 0]
     trans: []
 ```
+
+`world_offset_m` 是以米为单位的世界坐标平移，必须包含三个有限数值，不接受布尔值、
+其他长度或未知目标字段。默认值为 `[0, 0, 0]`；编码器省略该默认值，保持现有目标文档
+不变。执行器先把根 pose 解析到世界坐标，再应用该平移，最后按原顺序计算 `trans` 链：
+
+```text
+world_T_result = TranslateWorld(world_offset_m) * world_T_root * root_T_next * ...
+```
+
+因此，即使实时物体带有偏航或倾斜，`[0, 0, 0.02]` 也会让目标沿世界 +Z 恰好平移
+2 厘米，平移方向不会旋转到物体或工具坐标系。常量关系和实时物体到工具关系的顺序、
+旋转以及候选展开保持原行为。例如，自定义提起 Motion 可以使用捕获的物体根位姿及
+当前抓持关系：
+
+```yaml
+name: world_to_cup
+world_offset_m: [0, 0, 0.02]
+pose:
+  source: inline
+  frame: object
+  object: cup
+  data:
+    - name: current_object
+      position: [0, 0, 0]
+      quaternion: [1, 0, 0, 0]
+trans:
+  - name: cup_to_ee
+    from_object: cup
+    to_link: ee
+```
+
+目标使用该 Motion 通过校验的规划捕获进行解析。该字段只定义位姿计算；求解器选择、
+碰撞策略和夹爪开合顺序仍须在 Motion 中明确配置。`world_offset_m` 非零时，如果根
+坐标系是动态坐标系（`object`、`object_link`、`robot` 或 `ee`），或 `trans` 链包含
+动态 `from_object` 关系，Action graph 评估必须取得该规划捕获解析出的权威最终世界
+目标。缺少该权威目标时，评估保持未知。只读观测快照无法重建规划捕获（`C0`），也不能
+把首次观测到的位姿冻结为目标。世界坐标系的根 pose 加纯常量变换链仍支持评估。
+偏移为零时沿用现有评估行为。
 
 物体坐标系的 pick 会把明确的目标物体编入 PoseMotion 的 `grasp_object`，由现有抓取碰撞
 策略处理。该字段必须与根 pose 的物体身份一致；custom 的 PoseMotion 也可以显式声明它。

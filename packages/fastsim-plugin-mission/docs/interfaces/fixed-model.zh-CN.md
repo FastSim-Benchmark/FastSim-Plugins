@@ -89,7 +89,8 @@ backend.configure_motion(motion)
 
 示例名称和值必须匹配模型及调用方的一致状态捕获。`held_positions` 在运动边界绑定
 希望保持的关节位置，不随控制周期刷新。锁定坐标始终保留在状态和轨迹中；锁定或
-解锁均不改变关节顺序，不重建模型。
+解锁均不改变公共关节顺序，不重建完整公共模型。私有 cuRobo 数值规划器可以重建，
+详见[固定模型的数值保持](../components/unisolver.zh-CN.md#固定模型的数值保持)。
 
 非空 `velocity_limits`、`acceleration_limits`、`jerk_limits` 必须覆盖所有求解坐标，
 使用不超过构造上限的正 SI 数值。空限制映射恢复构造上限；空 `held_positions` 释放

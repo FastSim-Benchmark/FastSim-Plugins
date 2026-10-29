@@ -3095,7 +3095,7 @@ class SerialDoorHandoff:
             geometry_changed = (self._entry_geometry_retry_active and self._entry_route_observation is not None
                                 and self._entry_route_inputs_changed(self._entry_route_observation))
             if door_moved or geometry_changed or goal_band_unchecked or stopped_angle_unchecked:
-                if (self._entry_geometry_retry_active
+                if ((self._entry_geometry_retry_active or goal_band_unchecked or stopped_angle_unchecked)
                         and state.timestamp-self.last_progress > max(5., 100*self.config.dt)):
                     raise RuntimeError("serial pull stalled before an executable transfer was found")
                 self.entry_route_retry_reason = ("door_travel" if door_moved else

@@ -883,7 +883,7 @@ class BlueprintRuntime:
     ) -> NodeOutcome:
         invocation = str(record["invocation_id"])
         await self._permission(record, consume=False)
-        if node.kind in {"action", "evaluation", "checkpoint"}:
+        if node.kind in {"action", "evaluation", "checkpoint", "simulation_wait"}:
             config = self._materialize(node, context)
             arguments = self._store_value("arguments", config, maximum=_VALUE_BYTES)
             record["arguments"] = arguments
@@ -1038,7 +1038,7 @@ class BlueprintRuntime:
         self, node: BlueprintNode, config: Mapping[str, object], invocation: str, deadline: float,
         *, evaluation_pool: bool = False,
     ) -> NodeOutcome:
-        if node.kind in {"action", "checkpoint"}:
+        if node.kind in {"action", "checkpoint", "simulation_wait"}:
             try:
                 physical_result = await self.driver.execute(node, config, invocation)
                 if not isinstance(physical_result, Mapping):

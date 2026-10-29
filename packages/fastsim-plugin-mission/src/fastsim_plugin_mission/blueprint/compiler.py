@@ -37,6 +37,7 @@ _FIELDS = {
     "subgraph": {"graph", "inputs"},
     "evaluation": {"metric_id"},
     "action": {"action", "bindings"},
+    "simulation_wait": {"duration_simulation_seconds"},
     "success": set(),
     "fail": {"code", "message"},
 }
@@ -46,6 +47,7 @@ _REQUIRED = {
     "subgraph": {"graph"},
     "evaluation": {"metric_id"},
     "action": {"action"},
+    "simulation_wait": {"duration_simulation_seconds", "timeout_s"},
     "success": set(),
     "fail": {"code"},
 }
@@ -278,6 +280,9 @@ class _GraphCompiler:
             if "message" in config and type(config["message"]) is not str:
                 raise _error("VALUE_INVALID", f"{path}.message", "failure message must be text")
         outputs = {"status": "string", "error": "object", "result": "object"}
+        if kind == "simulation_wait":
+            config['duration_simulation_seconds'] = _seconds(
+                config['duration_simulation_seconds'], f'{path}.duration_simulation_seconds', 86400.0)
         action = None
         if kind == "action":
             action = _decode_action(config["action"], f"{path}.action", name=node_id)

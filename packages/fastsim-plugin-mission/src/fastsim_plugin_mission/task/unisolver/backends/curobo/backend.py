@@ -79,6 +79,7 @@ from fastsim_plugin_mission.task.unisolver.backends.curobo.robot_config import (
     load_robot_config,
     robot_config_with_locked_joint_positions,
 )
+from fastsim_plugin_mission.task.unisolver.backends.curobo.trajectory_time import trajectory_time_config
 from fastsim_plugin_mission.task.unisolver.backends.curobo.world import (
     CuroboWorldMaterialization,
     CuroboWorldMaterializer,
@@ -1318,6 +1319,11 @@ class CuroboBackend:
         self._resident_velocity_limits = dict(config.joint_velocity_limits)
         self._resident_collision_cache = dict(config.collision_cache)
         self._runtime_limit_defaults: dict[str, Any] | None = None
+        self._fixed_limit_defaults: dict[str, Any] | None = None
+        self._fixed_limit_names: tuple[str, ...] = ()
+        self._fixed_effective_bounds: dict[str, tuple[float, float]] | None = None
+        self._motion_robot: dict[str, Any] | None = None
+        self._motion_model_key: str | None = None
         self.robot_config = load_robot_config(config)
         self._solver_robot_config: object = self.robot_config
         self._model_bindings_loader = model_bindings_loader
@@ -1409,17 +1415,33 @@ class CuroboBackend:
                      if frame not in _attachment_slots(self.robot_config))
 
     def configure_motion(self, motion: MotionConfiguration) -> None:
-        """Replace numeric limits and captured holds on the same native planner."""
+        """Replace numeric constraints while preserving the complete public model."""
         with self._lock:
             self._assert_open()
             if not self._fixed_model or self._active_mpc_session is not None:
                 raise RuntimeError("motion configuration requires an idle fixed cuRobo model")
             motion.validate_joints(self.joint_names)
             self.prepare()
-            defaults = self._runtime_limit_defaults
+            if self._fixed_limit_defaults is None and self._runtime_limit_defaults is not None:
+                if self._motion is None:
+                    raise ConfigurationError("fixed model limits have no native coordinate layout")
+                native_names = tuple(self._motion.joint_names)
+                static = self.robot_config["robot_cfg"]["kinematics"].get("lock_joints", {})
+                limit_names = tuple(name for name in self.joint_names if name not in static)
+                if len(native_names) != len(set(native_names)) or set(native_names) != set(limit_names):
+                    raise ConfigurationError(
+                        "fixed model limit coordinates differ from the public model: "
+                        f"expected={limit_names!r}; actual={native_names!r}"
+                    )
+                self._fixed_limit_names = limit_names
+                indices = [native_names.index(name) for name in limit_names]
+                self._fixed_limit_defaults = {
+                    name: values[:, indices].clone() for name, values in self._runtime_limit_defaults.items()
+                }
+            defaults = self._fixed_limit_defaults
             if defaults is None or self._motion is None:
                 raise ConfigurationError("fixed model limits were not initialized")
-            names = tuple(self._motion.joint_names)
+            names = self._fixed_limit_names
             effective_bounds = motion.intersect_position_bounds({
                 name: (float(defaults["position"][0, i]), float(defaults["position"][1, i]))
                 for i, name in enumerate(names)
@@ -1451,8 +1473,20 @@ class CuroboBackend:
                     lower, upper = (float(v) for v in rounded_positions[:, index])
                     if not lower <= _float32_value(value) <= upper:
                         raise ValueError(f"static lock exceeds representable position bounds: {name}")
-            self._profile_locked_joints = {**static, **motion.held_positions}
+            captured = {**static, **motion.held_positions}
+            candidate = copy.deepcopy(self.robot_config)
+            candidate["robot_cfg"]["kinematics"]["lock_joints"] = captured
+            active = tuple(name for name in names if name not in captured)
+            if not active:
+                # Preserve the existing stationary-query path when every coordinate is held.
+                candidate = copy.deepcopy(self.robot_config)
+            model_key = self._motion_robot_key(candidate, captured)
+            if model_key != self._motion_model_key:
+                self._retire_motion_model()
+            self._profile_locked_joints = captured
             self._motion_configuration = motion
+            self._fixed_effective_bounds = effective_bounds
+            self._motion_robot = candidate
             self._apply_runtime_limits()
             self._refresh_profile_descriptor()
             self._arm_planning_context = None
@@ -1541,10 +1575,15 @@ class CuroboBackend:
         values = {name: value.clone() for name, value in self._runtime_limit_defaults.items()}
         names = tuple(solver.joint_names)
         if self._motion_configuration is not None:
-            bounds = self._motion_configuration.intersect_position_bounds({
-                name: (float(values["position"][0, i]), float(values["position"][1, i]))
-                for i, name in enumerate(names)
-            })
+            if self._fixed_model:
+                if self._fixed_effective_bounds is None:
+                    raise ConfigurationError("complete model bounds were not validated")
+                bounds = {name: self._fixed_effective_bounds[name] for name in names}
+            else:
+                bounds = self._motion_configuration.intersect_position_bounds({
+                    name: (float(values["position"][0, i]), float(values["position"][1, i]))
+                    for i, name in enumerate(names)
+                })
             _set_inward_position_bounds(values["position"], names, bounds)
         acceleration, jerk = {}, {}
         if not self._fixed_model:
@@ -1641,10 +1680,11 @@ class CuroboBackend:
     @property
     def joint_hold_layout(self) -> JointHoldLayout:
         """Keep physical capture coverage separate from reduced model locks."""
+        modeled = self.locked_joints
         return JointHoldLayout(
-            self.joint_names,
+            tuple(name for name in self.joint_names if name not in modeled),
             tuple(name for name, _ in self.locked_joint_positions),
-            tuple(sorted(self.locked_joints)),
+            tuple(sorted(modeled)),
         )
 
     def apply_locked_joint_positions(
@@ -2524,39 +2564,44 @@ class CuroboBackend:
         trimesh_module = bindings.trimesh
         if trimesh_module is None:
             raise ConfigurationError("cuRobo attachment fitting requires public trimesh bindings")
-        meshes: list[Any] = []
-        for link in sorted(payload.links, key=lambda item: item.link_id):
-            for collision in sorted(
-                link.collisions,
-                key=lambda item: item.collision_id,
-            ):
+        parts: list[tuple[bytes, Any]] = []
+        for link in payload.links:
+            for collision in link.collisions:
                 mesh = self._shape_trimesh(bindings, collision.geometry)
                 link_from_geometry = link.object_from_link.compose(collision.local_pose)
                 mesh.apply_transform(self._trimesh_transform(bindings, link_from_geometry))
-                meshes.append(mesh)
-        if not meshes:
+                parts.append((self._attachment_mesh_content(mesh), mesh))
+        if not parts:
             raise ConfigurationError("attached payload has no collision geometry to fit")
+        # Input ordering affects seeded fitting. Logical capture IDs are not geometry.
+        # Equal content retains duplicate parts without changing their internal topology.
+        meshes = [mesh for _, mesh in sorted(parts, key=lambda part: part[0])]
         combined = meshes[0] if len(meshes) == 1 else trimesh_module.util.concatenate(meshes)
-        vertices = _tolist(getattr(combined, "vertices", None))
-        faces = _tolist(getattr(combined, "faces", None))
+        digest = sha256(b"fastsim-curobo-attached-fit-mesh-v1\0")
+        digest.update(self._attachment_mesh_content(combined))
+        return combined, digest.hexdigest()
+
+    @staticmethod
+    def _attachment_mesh_content(mesh: Any) -> bytes:
+        vertices = _tolist(getattr(mesh, "vertices", None))
+        faces = _tolist(getattr(mesh, "faces", None))
         if not vertices or not faces:
             raise ConfigurationError("attached payload mesh is empty")
-        digest = sha256(b"fastsim-curobo-attached-fit-mesh-v1\0")
-        digest.update(struct.pack(">QQ", len(vertices), len(faces)))
+        content = bytearray(struct.pack(">QQ", len(vertices), len(faces)))
         try:
             for vertex in vertices:
                 values = tuple(float(value) for value in vertex)
                 if len(values) != 3 or any(not math.isfinite(value) for value in values):
                     raise ValueError
-                digest.update(struct.pack(">3d", *values))
+                content.extend(struct.pack(">3d", *values))
             for face in faces:
                 indices = tuple(int(value) for value in face)
                 if len(indices) != 3 or any(value < 0 for value in indices):
                     raise ValueError
-                digest.update(struct.pack(">3Q", *indices))
+                content.extend(struct.pack(">3Q", *indices))
         except (OverflowError, TypeError, ValueError) as error:
             raise ConfigurationError("attached payload mesh contains invalid vertices or faces") from error
-        return combined, digest.hexdigest()
+        return bytes(content)
 
     def _attachment_fit_policy_key(self, object_id: str) -> tuple[Any, ...]:
         return (
@@ -3683,8 +3728,80 @@ class CuroboBackend:
             raise ConfigurationError("world-filter pose requires its matching planning context")
         return robot_root if context.world_filter_root is None else context.world_filter_root
 
-    def _native_robot_input(self, bindings: CuroboBindings) -> dict[str, Any]:
-        robot = _v2_robot_config(self.robot_config)
+    @staticmethod
+    def _motion_robot_key(robot: Mapping[str, Any], holds: Mapping[str, float] | None = None) -> str:
+        canonical = _canonical_model_value({"robot": robot, "captured_holds": dict(holds or {})})
+        if canonical is None:
+            raise ConfigurationError("native motion model is not an exact finite model document")
+        return sha256(canonical.encode()).hexdigest()
+
+    def _retire_motion_model(self, *, preserve_context: bool = False) -> None:
+        """Retire the sole numerical planner before installing different fixed transforms."""
+        stale = self._motion
+        self._motion = None
+        self._motion_model_key = None
+        self._runtime_limit_defaults = None
+        self._motion_warmup_completed = False
+        self._readback_cache.clear()
+        self._loaded_mesh_validation_cache.clear()
+        self._motion_world_key = None
+        self._motion_collision_cache = None
+        self._motion_native_mesh_signatures = None
+        self._motion_native_mesh_scene_sha256 = None
+        self._motion_pose_materialization = None
+        self._clear_motion_attachment_state()
+        if not preserve_context:
+            self._arm_planning_context = None
+        if stale is not None:
+            _release_solver(stale)
+
+    def _complete_motion_state(self, state: Any) -> Any:
+        if not self._fixed_model or not self._profile_locked_joints:
+            return state
+        if self._motion is None:
+            raise ConfigurationError("reduced motion result has no owning planner")
+        self._validate_motion_result_holds(state)
+        native = self._motion.kinematics.get_active_js(state)
+        full_state = self._motion.kinematics.get_full_js(native)
+        names = tuple(full_state.joint_names)
+        public = set(self.joint_names)
+        if (len(names) != len(set(names)) or not public <= set(names)
+                or set(names) - (public | set(self.locked_joints))):
+            raise ConfigurationError("reduced motion result did not restore the complete joint layout")
+        self._validate_motion_result_holds(full_state)
+        return full_state
+
+    def _validate_motion_result_holds(self, state: Any) -> None:
+        names = tuple(state.joint_names)
+        if len(names) != len(set(names)) or set(names) - (set(self.joint_names) | set(self.locked_joints)):
+            raise ConfigurationError("reduced motion result contains duplicate or unknown coordinates")
+        positions = _matrix(state.position)
+        if positions is None:
+            raise ConfigurationError("reduced motion result has no complete positions")
+        if any(len(row) != len(names) for row in positions):
+            raise ConfigurationError("reduced motion result position width differs from its names")
+        for name, expected in self._profile_locked_joints.items():
+            if name not in names:
+                continue
+            index = names.index(name)
+            if any(not math.isfinite(row[index]) or
+                   abs(row[index] - expected) > _NATIVE_TRAJECTORY_PROJECTION_TOLERANCE for row in positions):
+                raise ConfigurationError("reduced motion result violated a captured hold")
+            for quantity in ("velocity", "acceleration", "jerk"):
+                values = _matrix(getattr(state, quantity, None))
+                if values is not None and any(len(row) != len(names) for row in values):
+                    raise ConfigurationError("reduced motion result derivative width differs from its names")
+                if values is not None and any(not math.isfinite(row[index]) or
+                                             abs(row[index]) > _NATIVE_TRAJECTORY_PROJECTION_TOLERANCE
+                                             for row in values):
+                    raise ConfigurationError("reduced motion result moved a captured hold")
+
+    def _native_robot_input(
+        self, bindings: CuroboBindings, robot_config: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        if robot_config is None:
+            robot_config = self.robot_config if self._motion_robot is None else self._motion_robot
+        robot = _v2_robot_config(robot_config)
         if not self._resident_velocity_limits:
             return robot
         config_cls = bindings.kinematics_config_cls
@@ -3693,7 +3810,11 @@ class CuroboBackend:
         config = config_cls.from_robot_yaml_file(
             robot, device_cfg=bindings.device_config_cls(device=_native_device_name(self.config.device)),
         )
-        _set_native_velocity_limits(config, self._resident_velocity_limits, bindings)
+        velocities = self._resident_velocity_limits
+        if self._fixed_model and self._motion_robot is not None:
+            names = tuple(config.kinematics_config.joint_names)
+            velocities = {name: velocities[name] for name in names}
+        _set_native_velocity_limits(config, velocities, bindings)
         return {"robot_cfg": {"kinematics": config}}
 
     def _ensure_motion(
@@ -3704,8 +3825,18 @@ class CuroboBackend:
         *,
         radius_filter_root: RobotRootState | None = None,
         materialized: CuroboWorldMaterialization | None = None,
+        complete_joint_space: bool = False,
     ) -> tuple[CuroboBindings, Any]:
         self._assert_open()
+        native_robot = self.robot_config if self._motion_robot is None else self._motion_robot
+        if self._fixed_model:
+            if complete_joint_space:
+                native_robot = self.robot_config
+            requested_key = self._motion_robot_key(native_robot, self._profile_locked_joints)
+            if self._motion is not None and requested_key != self._motion_model_key:
+                # Only the numerical coordinates change. The capture and physical
+                # model remain identical; world/payload readbacks must be rebuilt.
+                self._retire_motion_model(preserve_context=True)
         bindings = self._motion_bindings
         if bindings is None:
             bindings = self._motion_bindings_loader()
@@ -3787,7 +3918,7 @@ class CuroboBackend:
                         raise ConfigurationError(f"{name} requires cuRobo MotionPlannerCfg.create support")
                     planner_options[name] = list(value) if name == "trajopt_optimizer_configs" else value
                 planner_config = create(
-                    robot=self._native_robot_input(bindings),
+                    robot=self._native_robot_input(bindings, native_robot),
                     device_cfg=bindings.device_config_cls(device=_native_device_name(self.config.device)),
                     self_collision_check=True,
                     num_ik_seeds=self.config.ik_num_seeds,
@@ -3800,7 +3931,19 @@ class CuroboBackend:
                     collision_cache=collision_cache,
                     **planner_options,
                 )
+                planner_config = trajectory_time_config(planner_config, self.config.maximum_trajectory_dt)
                 solver = planner_cls(planner_config)
+                if self._fixed_model:
+                    native_locks = native_robot["robot_cfg"]["kinematics"].get("lock_joints", {})
+                    expected = tuple(name for name in self.joint_names if name not in native_locks)
+                    actual = tuple(solver.kinematics.joint_names)
+                    if len(actual) != len(set(actual)) or set(actual) != set(expected):
+                        failure = ConfigurationError(
+                            "native motion coordinates differ from the captured active set: "
+                            f"expected={expected!r}; actual={actual!r}"
+                        )
+                        _release_solver_after_failure(solver, failure)
+                        raise failure
                 try:
                     # Warmup uses synthetic goals, not this scene's task goals.
                     # Allocate its kernels at the required capacity before real
@@ -3819,6 +3962,7 @@ class CuroboBackend:
                     _release_solver_after_failure(solver, failure)
                     raise
                 self._motion = solver
+                self._motion_model_key = self._motion_robot_key(native_robot, self._profile_locked_joints)
                 self._apply_runtime_limits()
                 self._motion_collision_cache = collision_cache
                 self._motion_native_mesh_signatures = dict(materialized.native_mesh_signatures)
@@ -3831,7 +3975,7 @@ class CuroboBackend:
                 )
                 self._remember_motion_materialization(solver, materialized)
                 return bindings, solver
-            for name in ("trajopt_finetune_attempts", "trajopt_optimizer_configs"):
+            for name in ("trajopt_finetune_attempts", "trajopt_optimizer_configs", "maximum_trajectory_dt"):
                 if getattr(self.config, name) is not None:
                     raise ConfigurationError(f"{name} is unsupported by legacy cuRobo MotionGen")
             tensor_args = self._tensor_args(bindings)
@@ -4401,7 +4545,7 @@ class CuroboBackend:
         status = _status_from_result(result)
         if status is not PlanStatus.SUCCESS:
             return IkResult(status, solve_time_s=time.perf_counter() - started)
-        joint_state = result.js_solution
+        joint_state = self._complete_motion_state(result.js_solution)
         row = _vector(joint_state.position, len(joint_state.joint_names))
         values = dict(zip(joint_state.joint_names, row, strict=True))
         if any(name in values and abs(values[name] - value) > _NATIVE_TRAJECTORY_PROJECTION_TOLERANCE
@@ -5050,8 +5194,49 @@ class CuroboBackend:
             elapsed = time.perf_counter() - started
             return self._motion_result(request.start_state, result, elapsed)
 
+    def _posture_complete_joint_space(self, request: JointPlanRequest) -> bool:
+        """Select the original parameterization when projection removes every target."""
+        if not self._fixed_model or request.posture is None:
+            return False
+        names = self.joint_names
+        free, held = request.posture.free_joints, request.posture.held_joints
+        # Validate complete public names before removing fixed-transform columns.
+        if len(set(free)) != len(free) or len(set(held)) != len(held):
+            raise ValueError("posture joint declarations must be unique")
+        if set(free) & set(held) or (set(free) | set(held)) - set(names):
+            raise ValueError("posture free/held joints overlap or are unknown")
+        if not set(names) - set(free):
+            raise ValueError("posture must constrain at least one joint")
+        active = set(names) - set(self._profile_locked_joints)
+        return bool(active) and active <= set(free)
+
+    def _validate_compiled_posture_holds(
+        self, request: JointPlanRequest, bindings: CuroboBindings,
+    ) -> None:
+        """Keep native endpoint/limit checks before compiled columns disappear."""
+        if not self._fixed_model or request.posture is None:
+            return
+        names = self.joint_names
+        initial = self._joint_state(request.start_state, bindings, expected_names=names)
+        states = [self._joint_state(g, bindings, expected_names=names) for g in request.posture.goals]
+        held_indices = [names.index(name) for name in request.posture.held_joints]
+        if held_indices:
+            positions = bindings.torch.cat([state.position for state in states], dim=0)
+            if ((positions[:, held_indices] - initial.position[:, held_indices]).abs() > 1.0e-5).any():
+                raise ValueError("held joints cannot have different endpoint targets")
+        # Native posture_scope checks declared-held starts against current native
+        # position limits, including captured constant bounds, before solving.
+        for name in request.posture.held_joints:
+            if name not in self._profile_locked_joints:
+                continue
+            actual = initial.position[0, names.index(name)]
+            bound = actual.new_tensor(self._profile_locked_joints[name])
+            if actual != bound:
+                raise ValueError("held joint start exceeds position limits")
+
     def plan_to_joints(self, request: JointPlanRequest) -> MotionPlanResult:
         with self._lock:
+            complete_joint_space = self._posture_complete_joint_space(request)
             robot_root = self._request_root(request.start_state, request.robot_root)
             world = self._source_world
             radius_filter_root = self._world_filter_root(world, robot_root)
@@ -5060,7 +5245,9 @@ class CuroboBackend:
                 robot_root,
                 request.collision_policy,
                 radius_filter_root=radius_filter_root,
+                complete_joint_space=complete_joint_space,
             )
+            self._validate_compiled_posture_holds(request, bindings)
             expected = tuple(str(name) for name in solver.kinematics.joint_names)
             start = self._joint_state(request.start_state, bindings, expected_names=expected)
             self._sync_motion_attachment(
@@ -5094,10 +5281,12 @@ class CuroboBackend:
                     result = solver.plan_posture(
                         goals,
                         start,
-                        free_joints=request.posture.free_joints,
+                        free_joints=(tuple(name for name in request.posture.free_joints if name in expected)
+                                     if self._fixed_model else request.posture.free_joints),
                         max_initial_penetration=request.posture.max_initial_penetration,
                         contact_links=contact_links,
-                        held_joints=request.posture.held_joints,
+                        held_joints=(tuple(name for name in request.posture.held_joints if name in expected)
+                                     if self._fixed_model else request.posture.held_joints),
                         tolerance=request.posture.tolerance,
                         max_attempts=options.max_attempts,
                         timeout_s=options.timeout_s,
@@ -5169,7 +5358,7 @@ class CuroboBackend:
                     "constraint_bounds": _constraint_bounds(result),
                 },
             )
-        trajectory = result.get_interpolated_plan()
+        trajectory = self._complete_motion_state(result.get_interpolated_plan())
         native_names = tuple(str(name) for name in trajectory.joint_names)
         if not native_names or len(native_names) != len(set(native_names)):
             raise RuntimeError("cuRobo returned duplicate or empty trajectory joint names")

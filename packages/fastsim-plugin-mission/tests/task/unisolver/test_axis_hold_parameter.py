@@ -25,6 +25,7 @@ from fastsim_plugin_mission.task.unisolver.core.models import JointState, Pose, 
 @pytest.mark.parametrize("boundary", ["none", "start", "end", "both"])
 def test_adapter_forwards_one_motion_parameter_and_omits_it_on_next_call(kind, boundary):
     backend = CuroboBackend.__new__(CuroboBackend)
+    backend._fixed_model = False
     backend._profile_ee = None
     backend._lock = RLock()
     backend._source_world = None

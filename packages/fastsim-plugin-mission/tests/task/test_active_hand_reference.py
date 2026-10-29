@@ -118,6 +118,35 @@ def test_pull_twist_is_at_target_origin_and_preserves_geometry(reference):
     assert reference.diagnostics["active_hand_reference"]["measured_angular_rate_rad_s"] == .04
 
 
+@pytest.mark.parametrize("direction", [-1., 1.])
+def test_achieved_tangent_diagnostic_uses_QP_velocity_at_actual_point(reference, direction):
+    reference.goal.direction = direction
+    reference.motion.door.target_angle_rad = direction*.8
+    frames, points = target_values()
+    hinge, axis = pin.SE3.Identity(), np.array([0., 0., 1.])
+    reference._active_hand_targets(NS(timestamp=2., measured_angle=.2), hinge, axis, frames, points)
+    reference.robot.model = NS(getFrameId=lambda _: 0)
+    reference.robot.point_jacobian = lambda frame, point: np.eye(3)
+    numerical = np.array([0., direction*.04, .2])
+    reference._active_hand_result_diagnostics(hinge, axis, numerical)
+    diagnostic = reference.diagnostics["active_hand_reference"]
+    assert diagnostic["numerical_tangential_angular_rate_rad_s"] == pytest.approx(direction*.04)
+    assert diagnostic["numerical_to_requested_rate_ratio"] == pytest.approx(1./3.)
+    np.testing.assert_array_equal(diagnostic["numerical_point_velocity_model_m_s"], numerical)
+
+
+def test_achieved_tangent_diagnostic_handles_stationary_and_degenerate_reference(reference):
+    reference.diagnostics["active_hand_reference"] = {
+        "phase": "pull", "current_point_model_m": [0., 0., .5],
+        "frame": "pull", "feedforward_angular_rate_rad_s": 0.,
+    }
+    reference.robot.model = NS(getFrameId=lambda _: 0)
+    reference.robot.point_jacobian = lambda frame, point: np.eye(3)
+    reference._active_hand_result_diagnostics(pin.SE3.Identity(), np.array([0., 0., 1.]), np.zeros(3))
+    assert reference.diagnostics["active_hand_reference"]["numerical_tangential_angular_rate_rad_s"] is None
+    assert reference.diagnostics["active_hand_reference"]["numerical_to_requested_rate_ratio"] is None
+
+
 def test_frozen_capture_chart_rotates_derivative_without_origin_shift(reference):
     frames, points = target_values()
     hinge = pin.SE3(np.eye(3), np.array([.1, -.2, .3]))

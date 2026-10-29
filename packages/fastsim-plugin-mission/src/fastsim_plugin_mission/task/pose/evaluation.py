@@ -21,6 +21,8 @@ def evaluate_target_chain(
     target: PoseTarget,
     roots: tuple[TransformT, ...],
     relations_for: Callable[[PoseTrans], tuple[TransformT, ...]],
+    *,
+    world_offset_transform: Callable[[tuple[float, float, float]], TransformT] | None = None,
 ) -> tuple[TransformT, ...]:
     """Compose every named forward relation with the resolved world roots.
 
@@ -31,6 +33,11 @@ def evaluate_target_chain(
     """
 
     results = roots
+    if any(target.world_offset_m):
+        if world_offset_transform is None:
+            raise ValueError("nonzero PoseTarget world_offset_m requires a world transform factory")
+        offset = world_offset_transform(target.world_offset_m)
+        results = tuple(offset.compose(value) for value in roots)
     for item in target.trans:
         relations = relations_for(item)
         results = tuple(value.compose(relation) for value in results for relation in relations)

@@ -39,6 +39,11 @@ Simulator port、callback、仿真器 object、USD prim handle 或传感器 buff
 的规划上下文，更新失败则使共享实例失效。prepare、close 对每个实例只执行一次。
 详见[运行时配置](../reference/robot-configuration.zh-CN.md)。
 
+固定模型工厂 `from_model()` 与上述结构 profile 工厂不同：公共模型与完整关节布局
+持续驻留；`configure_motion()` 可在精确捕获保持值改变时重建私有数值规划器。
+重建清除已加载世界、payload 和认证，重新应用上下文后方可规划；同一保持值
+仅更新数值限位时复用规划器。返回值保留完整关节布局，公共 FK 模型不变。
+
 - `fastsim_plugin_mission.task.unisolver.core`：frame、transform、机器人观测、碰撞 value、错误、capability、
   `Result` 和 backend registry。
 - `fastsim_plugin_mission.task.unisolver.arm`：backend 无关的机械臂 request、result 和 protocol。

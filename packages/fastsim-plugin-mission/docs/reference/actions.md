@@ -275,8 +275,8 @@ successful point-robot search cannot authorize that exit.
 ## Shared pose expressions
 
 Move, pick, place, insert and click use the existing `PoseTarget`: `name`, root
-`pose` and `trans`. Frames, candidates, external sources and transform ordering
-retain their contract. Quaternions use WXYZ and lengths use meters. Actions do
+`pose` and `trans`, with optional `world_offset_m`. Frames, candidates, external
+sources and transform ordering retain their contract. Quaternions use WXYZ and lengths use meters. Actions do
 not also accept object or grasp_pose parameters.
 
 ```yaml
@@ -299,6 +299,50 @@ action:
           quaternion: [1, 0, 0, 0]
     trans: []
 ```
+
+`world_offset_m` is an optional three-number translation in world meters. Its
+default is `[0, 0, 0]`; the encoder omits that default, preserving existing target
+documents. Each value must be finite and numeric; booleans, other lengths and
+unknown target fields are rejected. The translation is applied after the root
+pose is resolved into world coordinates and before the existing `trans` chain:
+
+```text
+world_T_result = TranslateWorld(world_offset_m) * world_T_root * root_T_next * ...
+```
+
+Thus `[0, 0, 0.02]` moves the target exactly 2 cm along world +Z, including when
+the live object is yawed or tilted. It does not rotate that displacement into the
+object or tool frame. Constant and live object-to-tool relations retain their
+existing order, rotation and candidate expansion. For example, a custom lift
+Motion can reuse the captured object root and current grasp relationship:
+
+```yaml
+name: world_to_cup
+world_offset_m: [0, 0, 0.02]
+pose:
+  source: inline
+  frame: object
+  object: cup
+  data:
+    - name: current_object
+      position: [0, 0, 0]
+      quaternion: [1, 0, 0, 0]
+trans:
+  - name: cup_to_ee
+    from_object: cup
+    to_link: ee
+```
+
+The target is resolved from the Motion's validated planning capture. This field
+specifies a pose calculation only; solver choice, collision policy and gripper
+sequencing remain explicit Motion configuration. For a nonzero `world_offset_m`,
+Action graph evaluation requires the authoritative final world goal resolved by
+that planning capture if the root frame is dynamic (`object`, `object_link`,
+`robot` or `ee`) or the `trans` chain contains a dynamic `from_object` relation.
+Without that authoritative goal, evaluation remains unknown. A read-only observed
+snapshot cannot reconstruct the planning capture (`C0`) and must not freeze its
+first observed pose as the goal. World-framed roots with only constant transforms
+remain supported. A zero offset retains the existing evaluation behavior.
 
 An object-framed pick writes its explicit target into PoseMotion's
 `grasp_object`, consumed by the existing grasp collision policy. This field must

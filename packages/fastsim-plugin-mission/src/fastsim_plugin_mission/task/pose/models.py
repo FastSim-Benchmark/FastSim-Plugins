@@ -187,8 +187,16 @@ class PoseTarget:
     name: str
     pose: PoseConfig
     trans: tuple[PoseTrans, ...] = ()
+    world_offset_m: tuple[float, float, float] = (0.0, 0.0, 0.0)
 
     def __post_init__(self) -> None:
+        if (isinstance(self.world_offset_m, (str, bytes))
+                or not isinstance(self.world_offset_m, Sequence)
+                or len(self.world_offset_m) != 3
+                or any(isinstance(value, bool) or not isinstance(value, (int, float))
+                       or not math.isfinite(value) for value in self.world_offset_m)):
+            raise ValueError("PoseTarget world_offset_m must contain exactly three finite numbers")
+        object.__setattr__(self, "world_offset_m", tuple(float(value) for value in self.world_offset_m))
         root_from, current = _relation_frames(self.name, "PoseTarget name")
         if root_from != "world":
             raise ValueError("PoseTarget name must describe a world_to_* root relation")

@@ -36,6 +36,31 @@ A solver changes persistent state only after an explicit `build`, `rebuild`,
 `update_*`, or collision-mutation operation. Solve and MPC-step
 operations do not read a simulator scene or update the world implicitly.
 
+### Fixed-model numerical holds
+
+`CuroboBackend.from_model()` retains the complete public joint layout, FK model,
+tool frames, and collision geometry throughout its lifetime. `configure_motion()`
+validates limits and captured holds against that complete model. The private
+MotionPlanner compiles held coordinates into fixed transforms and optimizes only
+the remaining coordinates. Returned joint states and trajectories restore the
+complete public layout, with constant held positions and zero held derivatives.
+
+An identical model and exact captured-hold values reuse that numerical planner;
+changing only speed or position limits does not replace it. Different captured
+holds retire it and invalidate its loaded world, payload spheres, and readback
+attestations. The next planning context is loaded and checked on the replacement
+planner before use. Public FK remains on the complete resident model. This is an
+internal lifecycle rule and introduces no public configuration option. Structural
+profile selection through `from_profiles()` keeps its existing lifecycle.
+
+A posture request that leaves every remaining numerical coordinate terminal-free
+uses the original complete numerical parameterization when captured coordinates
+still constrain its complete public target mask. This explicit request case keeps
+the original SDK posture pipeline, limits and collision checks; it is not a failure
+fallback. An all-public-free request remains invalid. All-public-held requests
+retain the original complete planner with constant position bounds. Returning to
+ordinary requests selects the reduced planner and reloads its world and payloads.
+
 ## Task-owned session boundary
 
 `UniSolverSession` accepts only frozen, revisioned values pushed by Task. It
@@ -148,8 +173,14 @@ matches the target and contains the complete SI `(x, y, yaw)` carrier as the
 ordered prefix. No separate carrier-motion option exists. CuRobo sees the
 captured base as `(0, 0, 0)` and Mission restores its SE(2) output before
 carrier and non-carrier model axes are submitted in one atomic
-control track. Partial, locked, reordered, periodic-branch-crossing, or
-complete-turn carrier trajectories fail closed.
+control track. cuRobo also accepts X/Y optimization with yaw in the motion
+profile's `lock_joints`: yaw is excluded from optimization and is zero in the
+captured local solver frame. Capture, SE(2) restoration and atomic control still
+use the complete ordered `(x, y, yaw)` state, retaining the captured physical yaw.
+Returned trajectories are checked against configured locks at every waypoint.
+This does not add a tool-axis constraint or restrict separate navigation motions.
+Other partial carrier selections, incomplete or reordered state, periodic branch
+crossings and complete-turn carrier trajectories fail closed.
 
 One collision-aware planning capture supplies the full eligible `COLLISION`
 set from FastSim's public composed-Stage collision capture after collision
@@ -191,9 +222,13 @@ algorithm, or fallback fails closed. MORPHIT/SURFACE selection and
 `attached_object_sphere_radius` are removed. Every sphere's
 lowest local Z must be at least the source mesh minimum local Z minus
 `attached_object_max_bottom_protrusion_m` (default 0.002 m). This finite numeric
-setting is restricted to [0, 0.002] m, so profiles can only tighten the previous
-bound. A zero value avoids spending the support-contact penetration allowance
-on deliberate fitting protrusion; it does not change contact tolerances.
+setting accepts [0, 0.015] m; the default remains 0.002 m. Profiles can tighten
+the default or explicitly allow a larger mesh-local bottom protrusion. A zero
+value avoids spending the support-contact penetration allowance on deliberate
+fitting protrusion. Changing this setting does not change contact tolerances or
+collision checks. For `bounded`, the effective all-direction outward bound is
+the minimum of this setting and `attached_object_max_protrusion_m`; both must
+exceed `1e-5` m, and the complete-volume certificate remains required.
 Check the resulting coverage and surface-gap metrics and increase the explicit
 sphere budget when necessary. The selected bound is
 enforced after fitting and dtype conversion. This is not a world-gravity bound
@@ -229,6 +264,15 @@ If a bounded default or override exists, that outward setting is required; it is
 passed only for payloads whose effective mode is `bounded`. Fit reuse is bound
 to the effective mode, budget, seed, clip plane and protrusion policy. Collision
 checking, attachment-link collision policy, and native capacity checks remain active.
+
+Payload fitting orders collision parts by their exact object-local vertex and
+face content after applying the existing scale and transforms. Capture link and
+collision IDs do not select the order. Part topology and duplicate parts remain
+unchanged. A single-part fit retains its previous input and digest; multipart
+fits may change and require fresh sphere evidence and validation. Existing
+`capture_arm_alignment_facts` returns the native fitted payload spheres and fit
+mesh digest for preflight checks; generators must use that shared runtime path
+rather than reproduce the private mesh assembly.
 
 Before every `plan_cspace` call, Mission compares the captured world with
 native cuRobo facts. Model/layout identity and the ordered joint-state digest

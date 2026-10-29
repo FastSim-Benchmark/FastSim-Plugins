@@ -375,3 +375,43 @@ rebased solver frame. Its measured velocity may be up to 0.02 SI/s, the same
 stationary bound used for a planned base. Revalidation rejects more than 0.001 SI
 of base position drift from that capture. Other locked-joint bounds and collision
 checks are unchanged. No base motion is added to satisfy these checks.
+
+## Optional trajectory time-step ceiling
+
+`CuroboConfig.maximum_trajectory_dt` optionally changes the upper bound, in seconds,
+of the cuRobo v2 trajectory optimizer's time step. The default `null`/`None` leaves
+the native configuration and buffer capacity unchanged. An explicit value must be
+a finite positive number, excluding booleans, and at least the native
+`minimum_trajectory_dt`. Mission replaces the public nested `TrajOptSolverCfg`
+before constructing `MotionPlanner`; it does not mutate an existing solver or put
+this setting into optimizer YAML. Explicit use requires that public dataclass
+configuration and is rejected on legacy MotionGen or an unsupported native API.
+
+Mission derives dense interpolation capacity from the actual native rollout
+horizon, the requested ceiling and the existing interpolation interval. It keeps
+at least the original capacity and rejects requirements beyond 10000 waypoints.
+This can increase GPU memory; it does not coarsen interpolation. All profiles on
+one resident planner must share the same construction setting. Author it once in
+the cuRobo solver asset's `config`, for example `maximum_trajectory_dt: 0.4`.
+
+A larger ceiling allows longer trajectories but does not require a particular
+duration or guarantee planning success. Joint positions, velocity, acceleration,
+jerk, endpoint, axis, self-collision, scene-collision and dense validation remain
+unchanged. Position overshoot cannot be repaired by time stretching. Replan and
+validate complete sampled tasks with the requested speed limits.
+
+
+For capture-local cuRobo base coordinates, explicit physical X/Y velocity,
+acceleration and jerk caps retain their physical joint-axis meaning. Mission
+derives conservative binary32 local caps from the actual captured rotation,
+then checks returned derivatives after restoring physical coordinates before
+control. A rebased result missing a capped derivative is rejected. Other axes,
+positions, yaw holds, collision rules and time-step settings are unchanged.
+The authored profile stays immutable; each new capture reinstalls its original
+configuration before deriving its own local caps. No-rebase and uncapped
+derivative fields retain their optional behavior.
+
+Uniform joint-transition retiming keeps its positions and timing rule. Existing
+returned velocity, acceleration and jerk arrays are analytically rescaled by
+the time ratio to orders one, two and three; missing native arrays remain absent.
+These are time-scaled returned derivatives, not estimates from positions.
