@@ -3436,7 +3436,7 @@ class MissionPlugin:
                     if solver.backend != "wholebody_qp" and tuple(names[:3]) != carrier.joint_ids:
                         raise PluginContractError("model must preserve the ordered planar (x, y, yaw) prefix")
                     unlocked = set(carrier.joint_ids) - set(solver.motion.lock_joints)
-                    xy_only = solver.backend == "curobo" and unlocked == set(carrier.joint_ids[:2])
+                    xy_only = solver.backend in {"curobo", "lula"} and unlocked == set(carrier.joint_ids[:2])
                     if unlocked and unlocked != set(carrier.joint_ids) and not xy_only:
                         raise PluginContractError("profile must lock or release the complete planar base")
                     if unlocked:
@@ -5077,7 +5077,14 @@ class MissionPlugin:
                     frame_id,
                 )
                 carrier = self._solver_carrier_for(profile, target)
-                start, carrier_anchor = self._rebase_arm_joint_state(physical_start, carrier)
+                carrier_anchor: tuple[float, float, float] | None
+                moving_xy = bool(carrier and set(carrier) - set(declaration.motion.lock_joints))
+                if moving_xy:
+                    start, carrier_anchor = self._translate_lula_carrier_state(
+                        physical_start, carrier, declaration.motion.lock_joints,
+                    )
+                else:
+                    start, carrier_anchor = self._rebase_arm_joint_state(physical_start, carrier)
                 uncorrected_start = start
                 start, hold_corrections = self._numerical_captured_hold_state(
                     planning, target, start, declaration.motion.lock_joints, carrier,
@@ -5085,7 +5092,10 @@ class MissionPlugin:
                 captured = dict(zip(physical_start.joint_names, physical_start.position, strict=True))
                 self._validate_tree_holds(planning, target.entity_id, declaration.motion.lock_joints)
                 numeric = declaration.motion.capture(dict(zip(start.joint_names, start.position, strict=True)))
-                numeric = captured_lula_limits(numeric, live, declaration.robot_model.joint_units, carrier)
+                numeric = captured_lula_limits(
+                    numeric, live, declaration.robot_model.joint_units, carrier,
+                    translation_anchor=carrier_anchor if moving_xy else None,
+                )
                 applied = solver_session.configure_motion(profile, numeric)
                 if isinstance(applied, SolverErr):
                     raise PluginContractError(f"Lula motion configuration failed: {applied.error.message}")
@@ -5204,6 +5214,8 @@ class MissionPlugin:
                 )
                 common_postprocess = {
                     "verification_mode": "lula_task_space_trajectory",
+                    "carrier_coordinates": "translated_physical_xy" if moving_xy else "held_rebased",
+                    "physical_base_control_submission": "atomic_with_arm" if moving_xy else "none",
                     "collision_checked": False,
                     "control_submission": ("none_same_state" if same_state else "fastsim_easy_joint_path"),
                     "solver_profile": profile,
@@ -7301,10 +7313,13 @@ class MissionPlugin:
                         numeric = solver_backend.motion.capture(
                             dict(zip(start.joint_names, start.position, strict=True)),
                         )
+                        authored_yaw_bounds = numeric.position_bounds.get(yaw_name, bounds)
+                        bounds = (max(bounds[0], authored_yaw_bounds[0]), min(bounds[1], authored_yaw_bounds[1]))
                         if self._solver_session is None:
                             raise PluginContractError("Mission arm solver session is unavailable")
                         applied = self._solver_session.configure_motion(
-                            profile, replace(numeric, position_bounds={yaw_name: bounds}),
+                            profile, replace(numeric,
+                                             position_bounds=dict(numeric.position_bounds) | {yaw_name: bounds}),
                         )
                         if isinstance(applied, SolverErr):
                             raise PluginContractError(f"manipulation yaw limits rejected: {applied.error.message}")
@@ -7313,7 +7328,8 @@ class MissionPlugin:
                 )
                 if physical_yaw_bounds is not None:
                     physical_motion_configuration = replace(
-                        physical_motion_configuration, position_bounds={yaw_name: bounds},
+                        physical_motion_configuration,
+                        position_bounds=dict(physical_motion_configuration.position_bounds) | {yaw_name: bounds},
                     )
                 derivative_projection = self._configure_planar_derivative_configuration(
                     profile, physical_motion_configuration, start.joint_names,
@@ -8533,6 +8549,21 @@ class MissionPlugin:
             return PlanarMapping((0.0, 0.0, anchor_yaw)).derivative_to_parent(solver_values)
         except ValueError as error:
             raise PluginContractError(str(error)) from error
+
+    @staticmethod
+    def _translate_lula_carrier_state(
+        state: JointState, carrier: tuple[str, ...], locks: tuple[str, ...],
+    ) -> tuple[JointState, tuple[float, float, float]]:
+        """Keep physical XY axes; represent held yaw modulo whole revolutions."""
+        if (len(carrier) != 3 or state.joint_names[:3] != carrier
+                or set(carrier) - set(locks) != set(carrier[:2])):
+            raise PluginContractError("mobile Lula requires XY active and yaw held on the ordered planar prefix")
+        yaw = state.position[2]
+        yaw_offset = yaw - math.remainder(yaw, math.tau)
+        anchor = (state.position[0], state.position[1], yaw_offset)
+        # Whole revolutions preserve the XY basis and all physical derivatives.
+        # Retain the winding offset so submission restores the captured yaw.
+        return replace(state, position=(0.0, 0.0, yaw - yaw_offset, *state.position[3:])), anchor
 
     @staticmethod
     def _rebase_arm_joint_state(

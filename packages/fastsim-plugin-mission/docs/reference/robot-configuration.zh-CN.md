@@ -1,5 +1,8 @@
 # 机器人配置资产
 
+导航根据 URDF 拓扑识别连续的平移、平移、旋转底盘关节链，允许第一个可动关节之前存在固定祖先关节。
+机器人模型映射的键顺序和 URDF 关节声明顺序不决定底盘；有歧义的分支和不连续的关节链会被拒绝。
+
 公开 cuRobo solver 资产可在 `attachments` 中声明所有规划负载锚点，包括非当前手。
 多锚点生成稳定独立的 `attached_object_<锚点>` 槽。也可使用
 `solver.kinematics.extra_links` 与 `extra_collision_spheres`，但仅接受父节点和容量

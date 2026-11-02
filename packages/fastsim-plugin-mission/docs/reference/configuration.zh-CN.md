@@ -1,6 +1,11 @@
 
 ## 导航实际 yaw 限位
 
+cuRobo 和 Lula 的求解器声明支持 `motion.position_bounds: {joint: [lower, upper]}`，
+在共享构造模型内按动作选择 SI 位置区间。不同区间可绑定不同别名，不能超过构造范围。
+Lula 可开放底盘 XY 并保持 yaw；坐标和限位语义见
+[固定模型](../interfaces/fixed-model.zh-CN.md)。
+
 带求解器的导航会把捕获的平面 yaw 原始关节限位映射到本次请求的世界朝向分支，
 通过 `NavigationPlanRequest.yaw_bounds` 传入原生 `PlanRequest.yaw_bounds`。
 映射偏移为 `world_start_yaw - current_raw_yaw`；目标朝向仍允许整圈等价。

@@ -257,6 +257,9 @@ plugins:
 `solver` is a `fastsim-solver/1` asset, inline or a file (optionally a named
 fragment). It owns backend construction, collision representation and capacities.
 `motion` contains only numeric selection: `lock_joints`, `limits`, and navigation `stationary_tolerance`.
+cuRobo and Lula also accept `motion.position_bounds: {joint: [lower, upper]}` for
+per-motion SI position intervals within the shared construction model. See
+[fixed models](../interfaces/fixed-model.md) for envelope switching and mobile Lula XY.
 `lock_joints` is a list or `{except: [...]}`. All locks capture actual SI values
 at motion start, including nonzero base joints. A scalar limit covers every
 coordinate; a partial map overrides model defaults. No limit may exceed its

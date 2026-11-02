@@ -12,6 +12,7 @@ import yaml
 
 from fastsim_plugin_mission.robot_configuration import (
     CompiledRobotSolver,
+    _Joint,
     _joint_names,
     _local_path,
     _number,
@@ -63,6 +64,31 @@ class RobotModelDefinition:
     joint_units: Mapping[str, str]
     joint_children: Mapping[str, str]
     planar_joints: tuple[str, ...]
+    position_bounds: Mapping[str, tuple[float | None, float | None]] = field(default_factory=dict)
+
+
+def _planar_prefix(joints: Mapping[str, _Joint], parents: Mapping[str, str]) -> tuple[str, ...]:
+    """Find the unique root-most movable chain, independent of mapping order."""
+    moving_children = {joint.child for joint in joints.values()}
+
+    def has_moving_ancestor(link: str) -> bool:
+        while True:
+            if link in moving_children:
+                return True
+            if link not in parents:
+                return False
+            link = parents[link]
+
+    starts = [name for name, joint in joints.items() if not has_moving_ancestor(joint.parent)]
+    if len(starts) != 1:
+        return ()
+    prefix = [starts[0]]
+    for _ in range(2):
+        children = [name for name, joint in joints.items() if joint.parent == joints[prefix[-1]].child]
+        if len(children) != 1:
+            return ()
+        prefix.append(children[0])
+    return tuple(prefix) if tuple(joints[name].unit for name in prefix) == ("m", "m", "rad") else ()
 
 
 def decode_robot_models(value: object) -> Mapping[str, RobotModelDefinition]:
@@ -85,15 +111,14 @@ def decode_robot_models(value: object) -> Mapping[str, RobotModelDefinition]:
         limits = {"velocity": {name: joints[name].velocity for name in names}}
         for quantity in ("acceleration", "jerk"):
             limits[quantity] = _expanded_limits(bounds.get(quantity), names, f"{path}.limits.{quantity}")
-        prefix = names[:3]
-        planar = (prefix if len(prefix) == 3 and tuple(joints[n].unit for n in prefix) == ("m", "m", "rad")
-                  and joints[prefix[1]].parent == joints[prefix[0]].child
-                  and joints[prefix[2]].parent == joints[prefix[1]].child else ())
+        planar = _planar_prefix(joints, parents)
+        names = (*planar, *(name for name in names if name not in planar))
         result[alias] = RobotModelDefinition(
             alias, MappingProxyType(document), names, tools, next(iter(links - set(parents))),
             MappingProxyType({key: MappingProxyType(values) for key, values in limits.items()}),
             MappingProxyType({name: joints[name].unit for name in names}),
             MappingProxyType({name: joints[name].child for name in names}), planar,
+            MappingProxyType({name: (joints[name].lower, joints[name].upper) for name in names}),
         )
     return MappingProxyType(result)
 
@@ -104,12 +129,14 @@ class NumericMotionProfile:
     limits: Mapping[str, Mapping[str, float]]
     stationary_tolerance: float = 0.001
     held_position_tolerances: Mapping[str, float] = field(default_factory=dict)
+    position_bounds: Mapping[str, tuple[float, float]] = field(default_factory=dict)
 
     def capture(self, positions: Mapping[str, float]) -> MotionConfiguration:
         missing = set(self.lock_joints) - set(positions)
         if missing:
             raise ValueError(f"motion capture omitted locked joints: {sorted(missing)}")
         return MotionConfiguration(
+            position_bounds=self.position_bounds,
             held_positions={name: positions[name] for name in self.lock_joints},
             held_position_tolerances=self.held_position_tolerances,
             velocity_limits=self.limits.get("velocity", {}),
@@ -120,7 +147,9 @@ class NumericMotionProfile:
 
 def decode_numeric_profile(value: object, robot: RobotModelDefinition, backend: str) -> NumericMotionProfile:
     raw, _ = _document(value, "motion")
-    raw = _object(raw, "motion", {"lock_joints", "limits", "stationary_tolerance", "held_position_tolerances"})
+    raw = _object(raw, "motion", {
+        "lock_joints", "limits", "stationary_tolerance", "held_position_tolerances", "position_bounds",
+    })
     declared = raw.get("lock_joints", [])
     if isinstance(declared, Mapping):
         selection = _object(declared, "motion.lock_joints", {"except"})
@@ -156,7 +185,23 @@ def decode_numeric_profile(value: object, robot: RobotModelDefinition, backend: 
                        for name, value in hold_tolerances.items()}
     if any(value < 0 for value in hold_tolerances.values()):
         raise ConfigurationError("motion.held_position_tolerances", "tolerances must be nonnegative")
-    return NumericMotionProfile(locks, MappingProxyType(expanded), tolerance, MappingProxyType(hold_tolerances))
+    intervals = _object(raw.get("position_bounds", {}), "motion.position_bounds")
+    if intervals and backend not in {"curobo", "lula"}:
+        raise ConfigurationError("motion.position_bounds", "requires curobo or lula")
+    position_bounds = {}
+    for name, interval in intervals.items():
+        path = f"motion.position_bounds.{name}"
+        if name not in robot.position_bounds:
+            raise ConfigurationError(path, "unknown robot joint")
+        if not isinstance(interval, (list, tuple)) or len(interval) != 2:
+            raise ConfigurationError(path, "requires [lower, upper] SI bounds")
+        lower, upper = (_number(value, path) for value in interval)
+        minimum, maximum = robot.position_bounds[name]
+        if lower > upper or (minimum is not None and lower < minimum) or (maximum is not None and upper > maximum):
+            raise ConfigurationError(path, "ordered interval must remain within robot construction bounds")
+        position_bounds[name] = (lower, upper)
+    return NumericMotionProfile(locks, MappingProxyType(expanded), tolerance, MappingProxyType(hold_tolerances),
+                                MappingProxyType(position_bounds))
 
 
 def compile_fixed_model(robot: RobotModelDefinition, solver: object) -> CompiledRobotSolver:

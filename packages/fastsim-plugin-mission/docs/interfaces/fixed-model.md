@@ -18,6 +18,31 @@ and numeric per-motion settings. `motion.lock_joints` is a name list or
 model defaults. Bounds cannot exceed construction ceilings. QP accepts velocity
 only. Navigation locks every non-planar coordinate and may specify `stationary_tolerance`.
 
+For cuRobo and Lula, `motion.position_bounds` is an optional map from exact joint
+names to `[lower, upper]` SI intervals. Intervals must be finite, ordered and within
+the shared construction model; unknown joints and unsupported backends fail.
+Omitting the map restores construction bounds. A held coordinate outside its
+effective interval fails at capture/configuration; it is never clipped. Distinct
+solver aliases may select different position envelopes while retaining the same
+robot and backend instance. To use 85% for ordinary manipulation and 90% for
+recovery, the shared model must admit 90%, and ordinary aliases must explicitly
+select the narrower intervals. Percentages are an asset-generation convention,
+not a runtime field. Arm intervals survive physical-yaw and speed-limit adaptation.
+
+Lula additionally permits both planar X/Y coordinates to move while yaw remains
+captured and held. This mode translates the numerical X/Y origin to the captured
+position without rotating the axes. Held yaw is represented modulo whole turns
+inside the numerical model; the same winding offset shifts physical yaw bounds
+and is restored before control submission. For example, captured yaw -5.296 rad
+is solved at an equivalent angle inside [-pi, pi], without commanding a turn or
+changing physical limits. Construction
+and authored X/Y bounds apply about that translated origin and intersect the
+translated physical bounds. Physical speed caps remain unchanged. Model-root FK
+alignment retains the observed world rotation, and one control path submits base
+and arm together. Partial X/Y release or free yaw is rejected by this Lula path.
+The existing fully held base path remains unchanged. Lula remains collision-unaware;
+enabling mobile coordinates does not add obstacle avoidance.
+
 Actions and Motions select `robot` / `solver_profile`; Cartesian goals select
 `ee`, including QP's primary/secondary position and axial targets. A custom Action
 can forward robot and solver defaults. No actor, arm, layout or model variant is
@@ -88,7 +113,7 @@ added twice or equated with world coordinates. `session.solve_fk(key, request)`
 reuses the prepared backend before the planning context is bound. Missing or
 ambiguous physical references are rejected.
 
-Complete arm models use capture-local X/Y/yaw even when those coordinates
+Except for the translation-only mobile Lula path above, complete arm models use capture-local X/Y/yaw even when those coordinates
 are held. Numerical holds use the local start values; physical hold evidence
 retains the observed values. Trajectories and derivatives are restored before
 control projection. QP freezes the same planar mapping for the whole Motion,

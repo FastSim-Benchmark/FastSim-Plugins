@@ -1,5 +1,10 @@
 # Robot configuration assets
 
+Navigation identifies its consecutive prismatic/prismatic/revolute base chain
+from URDF topology, including fixed ancestors before the first movable joint.
+The order of robot-model mapping keys and URDF joint declarations does not select
+the base. Ambiguous branches and nonconsecutive chains are rejected.
+
 Public cuRobo solver assets declare `attachments` for every planning payload
 anchor, including the non-current hand. Multiple anchors produce stable,
 independent `attached_object_<anchor>` slots. Explicit

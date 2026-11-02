@@ -41,13 +41,24 @@ def admit_lula_start_recovery(
 def captured_lula_limits(
     motion: MotionConfiguration, target: PluginTargetView,
     model_units: Mapping[str, str], carrier: tuple[str, ...],
+    *, translation_anchor: tuple[float, float, float] | None = None,
 ) -> MotionConfiguration:
     """Use physical limits directly on shared SI axes and validate held carriers.
 
     A rebased planar carrier rotates x/y bounds into coupled inequalities. Lula
-    currently supports independent intervals, so only a held carrier has an
-    exact representation here. Never pass world intervals to local coordinates.
+    supports either a held rebased carrier or a translation-only XY origin.
+    The latter retains physical axis directions and captured yaw modulo whole turns, allowing exact
+    interval intersections without a rotated-box approximation.
     """
+    if translation_anchor is not None and (
+        len(carrier) != 3 or len(translation_anchor) != 3
+        or any(not math.isfinite(v) for v in translation_anchor)
+        or abs(math.remainder(translation_anchor[2], math.tau)) > 1e-12
+        or any(n in motion.held_positions for n in carrier[:2])
+        or carrier[2] not in motion.held_positions
+        or not set(carrier) <= set(target.joint_ids)
+    ):
+        raise ValueError("translated Lula carrier requires finite XY origin, active XY and held yaw")
     bounds = dict(motion.position_bounds)
     for name, value, unit, lower, upper in zip(
         target.joint_ids, target.positions, target.position_units,
@@ -55,7 +66,17 @@ def captured_lula_limits(
     ):
         if name not in model_units or model_units[name] != unit:
             raise ValueError(f"captured physical axis differs from Lula model: {name}")
-        if name in carrier:
+        if name in carrier and translation_anchor is not None:
+            index = carrier.index(name)
+            if lower is not None:
+                assert upper is not None
+                if not lower <= value <= upper:
+                    raise ValueError(f"translated carrier exceeds physical position bounds: {name}")
+                lower -= translation_anchor[index]
+                upper -= translation_anchor[index]
+            if index == 2 and motion.held_positions[name] != value - translation_anchor[2]:
+                raise ValueError("translated Lula carrier must retain captured physical yaw")
+        elif name in carrier:
             if motion.held_positions.get(name) != 0.0:
                 raise ValueError("physical limits for a moving rebased Lula carrier require coupled constraints")
             if lower is not None:
