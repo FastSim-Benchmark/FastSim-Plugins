@@ -3282,3 +3282,47 @@ def test_object_raster_cache_reuses_height_classification_but_updates_at_boundar
         assert actual == reference
     assert cache.hits == 2
     assert cache.updates == 3
+
+
+def test_all_5017_relevant_meshes_are_admitted_without_larger_read_batches() -> None:
+    robot_filter = _filter("layer.robot", "layer.world")
+    world_filter = _filter("layer.world", "layer.robot")
+    robot = _inline_entry("geometry.robot", _ROBOT, InlineSphere(0.3), robot_filter)
+    far_meshes = tuple(
+        _mesh_entry(
+            f"geometry.far.{index:04d}",
+            f"objects.far.{index:04d}",
+            ((-0.1, -0.1, 0.0), (0.1, -0.1, 0.5), (0.0, 0.1, 0.5)),
+            ((0, 1, 2),),
+            world_filter,
+        )
+        for index in range(5_017)
+    )
+    planning = _planning(
+        (
+            (robot, _pose(0.0, 0.0, 0.3)),
+            *((entry, _pose(1.0, 0.7, 0.0)) for index, (entry, _, _) in enumerate(far_meshes)),
+        ),
+        refs=tuple(ref for _, ref, _ in far_meshes),
+    )
+    capture = _Capture(
+        planning,
+        {entry.geometry_id: resource for entry, _, resource in far_meshes},
+    )
+
+    world = asyncio.run(
+        NavigationWorldBuilder().build(
+            capture,
+            planning,
+            robot_entity_id=_ROBOT,
+            base_world=WorldSE2(0.0, 0.0, 0.0),
+            goal_world=WorldSE2(1.0, 0.0, 0.0),
+            context_revision=41,
+        )
+    )
+
+    assert capture.resolve_calls == [entry.geometry_id for entry, _, _ in far_meshes]
+    assert [len(batch) for batch in capture.batch_resolve_calls] == [4_096, 921]
+    assert all(resource.closed for _, _, resource in far_meshes)
+    assert len(world.provenance.geometry_ids) == 5_018
+    assert len(world.provenance.resources) == 5_017

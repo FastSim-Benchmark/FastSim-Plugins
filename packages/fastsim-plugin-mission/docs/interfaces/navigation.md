@@ -55,6 +55,10 @@ geometry fails closed. The derived moving minimum/maximum and both fixed margins
 are retained in navigation provenance. None is a YAML or solver setting.
 
 Resource-backed entries use FastSim `0.1.0a20`'s public batch geometry contract.
+The relevant resource count shares the 8,192-entry relevant-geometry ceiling;
+resource resolution still uses batches of at most 4,096 entries. Per-resource
+and aggregate byte limits remain enforced, and no obstacle is truncated to fit
+either ceiling.
 Mission batches descriptor resolution and bounded canonical-byte reads, checks
 the captured byte size, schema, and SHA-256, and parses only the supported mesh
 layouts. FastSim's resource catalog does not carry local geometric bounds.

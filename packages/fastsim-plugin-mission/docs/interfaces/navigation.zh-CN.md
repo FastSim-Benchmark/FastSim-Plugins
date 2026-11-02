@@ -42,6 +42,9 @@ world-Z 最小值与最大值派生高度查询区间。下界在 moving minimum
 geometry 会 fail closed。派生的 moving 最小/最大高度及两个固定余量均写入 navigation
 provenance，但都不是 YAML 或 solver 配置。
 
+相关 resource 数量与相关 geometry 共用 8,192 条上限，资源解析仍按每批最多 4,096 条
+执行。单资源及总字节数限制继续生效，不会为满足数量上限而截断障碍物。
+
 resource-backed entry 使用 FastSim `0.1.0a20` 的公共 batch geometry 契约。Mission
 批量解析 descriptor 并有界读取规范化 bytes，校验 capture 中的 byte size、schema 与
 SHA-256，且只解析受支持的 mesh layout。FastSim resource catalog 不携带局部几何

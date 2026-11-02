@@ -72,7 +72,8 @@ _VERTICAL_UPWARD_ALLOWANCE_M = 0.05
 _ROUND_SHAPE_SIDES = 20
 _MAX_RELEVANT_GEOMETRIES = 8192
 _MAX_CAPTURE_GEOMETRIES = 100_000
-_MAX_RESOURCE_COUNT = 4096
+_MAX_RESOURCE_COUNT = _MAX_RELEVANT_GEOMETRIES
+_RESOURCE_RESOLVE_BATCH_SIZE = 4096
 _MAX_RESOURCE_BYTES = 64 * 1024 * 1024
 _MAX_TOTAL_RESOURCE_BYTES = 256 * 1024 * 1024
 _MAX_MESH_VERTICES = 250_000
@@ -2485,8 +2486,8 @@ async def _process_resource_entries(
             provenance.append(item.provenance)
 
     missing = tuple(missing_requests)
-    for first in range(0, len(missing), _MAX_RESOURCE_COUNT):
-        request_batch = missing[first : first + _MAX_RESOURCE_COUNT]
+    for first in range(0, len(missing), _RESOURCE_RESOLVE_BATCH_SIZE):
+        request_batch = missing[first : first + _RESOURCE_RESOLVE_BATCH_SIZE]
         entry_batch = tuple(entry for entry, _ in request_batch)
         refs = tuple(ref for _, ref in request_batch)
         batch = await _open_resource_batch(capture, entry_batch, refs, timeout)
