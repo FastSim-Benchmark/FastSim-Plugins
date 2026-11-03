@@ -488,6 +488,15 @@ def test_capture_projects_all_filtered_obstacles_without_repeating_three_metre_f
         "objects.scaled-box",
     }
     assert result.excluded_payload_entity_ids == ("objects.payload-a", "objects.payload-b")
+    captured_filters = {
+        collision.collision_id: collision.collision_filter
+        for obj in result.collision_world.objects
+        for link in obj.links for collision in link.collisions
+    }
+    assert captured_filters["geometry.payload-a"].layer == "robot"
+    assert captured_filters["geometry.payload-a"].collides_with == ("world",)
+    assert captured_filters["geometry.scaled-box"].layer == "world"
+    assert captured_filters["geometry.scaled-box"].collides_with == ("robot",)
     assert {item.object_id for item in result.attachments.attachments} == {
         "objects.payload-a",
         "objects.payload-b",

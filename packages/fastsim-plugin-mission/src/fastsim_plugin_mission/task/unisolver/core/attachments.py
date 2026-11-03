@@ -109,6 +109,12 @@ def attached_object_geometry_sha256(
         for collision in sorted(link.collisions, key=lambda item: item.collision_id):
             text_value(collision.collision_id)
             transform_value(collision.local_pose)
+            if collision.collision_filter is not None:
+                text_value("authored-collision-filter-v1")
+                text_value(collision.collision_filter.layer)
+                digest.update(struct.pack(">Q", len(collision.collision_filter.collides_with)))
+                for layer in collision.collision_filter.collides_with:
+                    text_value(layer)
             shape = collision.geometry
             text_value(type(shape).__name__)
             if isinstance(shape, Cuboid):

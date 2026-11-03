@@ -86,6 +86,7 @@ from fastsim_plugin_mission.task.unisolver.core.attachments import (
 )
 from fastsim_plugin_mission.task.unisolver.core.collision_world import (
     CollisionElement,
+    CollisionFilter,
     CollisionLink,
     CollisionObject,
     CollisionWorld,
@@ -1258,10 +1259,19 @@ def _assemble_projection(
                     item, resource_meshes, mesh_store, item.entry.geometry_id in obstacle_geometry_ids,
                     projection_cache, cache_scope, cached_projections.get(item.entry.geometry_id),
                 )
-                link_from_geometry = link_world.inverse().compose(_core_transform(item.world_pose))
+                # Core already verifies this exact owning-link local pose against
+                # the captured world transform. Reconstructing it from world poses
+                # adds pose-dependent rounding to an otherwise immutable mesh.
+                link_from_geometry = _core_transform(item.entry.local_pose)
                 for collision_id, shape, geometry_from_shape in geometry.shapes:
                     collisions.append(
-                        CollisionElement(collision_id, shape, link_from_geometry.compose(geometry_from_shape))
+                        CollisionElement(
+                            collision_id, shape, link_from_geometry.compose(geometry_from_shape),
+                            CollisionFilter(
+                                item.entry.collision_filter.layer,
+                                item.entry.collision_filter.collides_with,
+                            ),
+                        )
                     )
                 if item.entry.geometry_id in obstacle_geometry_ids:
                     projections.extend(geometry.projections)
@@ -1277,7 +1287,9 @@ def _assemble_projection(
                 )
             links.append(
                 CollisionLink(
-                    link_id, tuple(collisions), object_world.inverse().compose(link_world), transforms.sequence
+                    link_id, tuple(collisions),
+                    Transform() if object_world == link_world else object_world.inverse().compose(link_world),
+                    transforms.sequence,
                 )
             )
         objects.append(

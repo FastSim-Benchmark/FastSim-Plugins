@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import gc
+import weakref
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -15,6 +18,48 @@ from .test_curobo_backend import _large_native_world
 from .test_curobo_pose_batch import _prepared
 from .test_curobo_readback import FakeWarp, _cpu_checker
 from .test_curobo_world_reuse import _backend, _context
+
+
+@pytest.mark.parametrize("repeat", [None, True, False])
+@pytest.mark.parametrize("already_warm", [False, True])
+def test_retired_planner_releases_cyclic_resources_before_replacement(repeat, already_warm):
+    backend = _backend()
+    if repeat is not None:
+        backend.config = replace(backend.config, warmup_on_model_rebuild=repeat)
+    else:
+        assert backend.config.warmup_on_model_rebuild is True
+    backend._motion_warmup_completed = already_warm
+    calls = []
+
+    class Resource:
+        def __init__(self):
+            self.cycle = self
+
+    class Planner:
+        def __init__(self):
+            self.resource = Resource()
+
+        def reset(self):
+            calls.append("reset")
+
+        def destroy(self):
+            calls.append("destroy")
+
+    was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        backend._motion = Planner()
+        resource = weakref.ref(backend._motion.resource)
+        backend._retire_motion_model()
+        assert calls == ["reset", "destroy"]
+        assert backend._motion is None
+        assert resource() is None
+        assert backend._motion_warmup_completed is (already_warm and repeat is False)
+    finally:
+        backend.close()
+        gc.collect()
+        if was_enabled:
+            gc.enable()
 
 
 def _populated(backend, bindings):

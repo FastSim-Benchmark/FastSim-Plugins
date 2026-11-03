@@ -528,7 +528,8 @@ class LulaBackend:
                 return _motion_error("Lula backend is closed")
             if not self._captured_locks_ready:
                 return _motion_error("captured locks must be bound before planning")
-            if request.collision_policy.disabled_collision_ids:
+            if (request.collision_policy.disabled_collision_ids
+                    or request.collision_policy.stationary_contact_links):
                 return _motion_error("Lula task-space trajectories do not accept collision-policy exceptions")
             start = _aligned_position(request.start_state, self._joint_names)
             if start is None:

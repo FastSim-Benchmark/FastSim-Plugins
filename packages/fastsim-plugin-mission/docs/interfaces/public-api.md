@@ -124,6 +124,9 @@ requires `full_volume_covered` and its verified outward bound. `rim` reports
 and native-readback contour witnesses, and `full_volume_covered: false`.
 It certifies the outer convex contour height band rather than the plate centre
 or volume. Missing, invalid, or over-capacity sphere facts fail closed. The
+combined base and payload evidence catalog is bounded to 32,768 spheres,
+matching the native signed-int16 index capacity; facts are never truncated.
+This catalog bound does not override individual payload allocation limits. The
 effective fitter is selected by `attached_object_sphere_fit_overrides` for an
 exact object ID, falling back only to the configured default policy for an
 unmatched ID; algorithm failure never falls back to another fitter.

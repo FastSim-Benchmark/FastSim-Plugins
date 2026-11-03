@@ -39,6 +39,13 @@ class ControlReferences:
         scope = (run_id, generation, session_id, entity_id)
         return {key[-1]: value for key, value in self._values.items() if key[:-1] == scope}
 
+    def forget_positions(
+        self, run_id: str, generation: int, session_id: str, entity_id: str, names: tuple[str, ...],
+    ) -> None:
+        """Invalidate an ambiguous public-client application in its exact scope."""
+        for name in names:
+            self._values.pop((run_id, generation, session_id, entity_id, name), None)
+
     def record_completed_positions(
         self, run_id: str, generation: int, session_id: str, entity_id: str, positions: Mapping[str, float],
     ) -> None:

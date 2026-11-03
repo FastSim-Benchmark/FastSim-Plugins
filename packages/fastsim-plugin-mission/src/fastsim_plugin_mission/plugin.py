@@ -14,7 +14,7 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
-from contextlib import AsyncExitStack, suppress
+from contextlib import AsyncExitStack, nullcontext, suppress
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
@@ -127,6 +127,8 @@ from fastsim.control import (
     ControlSubmission,
     ControlTrack,
     ControlValidationError,
+    IdlePolicy,
+    IdlePolicyKind,
     InterpolationMode,
     ResourceGroupId,
 )
@@ -158,6 +160,7 @@ from fastsim_plugin_mission._control_references import ControlReferences
 from fastsim_plugin_mission._geometry_cache import _ResourceMeshCache
 from fastsim_plugin_mission._wholebody_fastsim import WholeBodyCapture, model_transform
 from fastsim_plugin_mission.joint_timing import physical_joint_path_timing
+from fastsim_plugin_mission.planning_pause import PlanningPause
 from fastsim_plugin_mission.settling import settling_policy, wait_for_settling
 from fastsim_plugin_mission.task.unisolver.backends.wholebody_qp.config import WholeBodyQPConfig
 
@@ -1402,8 +1405,9 @@ def _blueprint_requires_tick_notifications(blueprint: CompiledBlueprint) -> bool
     return False
 
 
-def _payload_key(profile: str, link: str | None) -> str:
-    return profile if link is None else profile + "\0" + link
+def _payload_key(profile: str, link: str | None, object_id: str | None = None) -> str:
+    key = profile if link is None else profile + "\0" + link
+    return key if object_id is None else profile + "\0" + (link or "") + "\0" + object_id
 
 
 def _payload_profile(key: str) -> str:
@@ -1471,6 +1475,12 @@ class MissionPlugin:
         self._blueprint_settings = BlueprintSettings.from_document(binding.config.get("blueprint"))
         self._motion_duration_s = duration_s
         self._motion_timeout_s = timeout_s
+        self._arm_capture_stale_retries = binding.config.get("arm_capture_stale_retries")
+        if self._arm_capture_stale_retries is not None and (
+            type(self._arm_capture_stale_retries) is not int
+            or not 0 <= self._arm_capture_stale_retries <= 16
+        ):
+            raise PluginContractError("arm_capture_stale_retries must be an integer from 0 to 16")
         self._solver_configuration = solver_configuration
         try:
             authored_limits: object = binding.config.get("trajectory_limits", {})
@@ -1488,6 +1498,10 @@ class MissionPlugin:
         self._world_capture = world_capture
         self._checkpoint_config = checkpoint_config
         self._settling = settling_policy(binding.config.get("settling"))
+        self._pause_during_arm_planning = binding.config.get("pause_during_arm_planning", False)
+        if type(self._pause_during_arm_planning) is not bool:
+            raise PluginContractError("pause_during_arm_planning must be a boolean")
+        self._planning_pause: PlanningPause | None = None
         self._settling_started = False
         self._settling_observations: ScopedObservationService | None = None
         self._carrier_observations: ScopedObservationService | None = None
@@ -1496,6 +1510,9 @@ class MissionPlugin:
         self._preserve_drive_reference = binding.config.get("preserve_drive_reference", False)
         if type(self._preserve_drive_reference) is not bool:
             raise PluginContractError("preserve_drive_reference must be a boolean")
+        self._preserve_direct_joint_reference = binding.config.get("preserve_direct_joint_reference", False)
+        if type(self._preserve_direct_joint_reference) is not bool:
+            raise PluginContractError("preserve_direct_joint_reference must be a boolean")
         self._direct_capture_geometry = world_capture.geometry
         self._run_id: str | None = None
         self._plan_digest: str | None = None
@@ -2022,6 +2039,10 @@ class MissionPlugin:
                 task,
                 checkpoint_action_ordinal,
                 attachment_entity_ids,
+                compound_profiles=frozenset(
+                    item.key for item in self._solver_configuration.solvers
+                    if isinstance(item.config, CuroboConfig) and item.config.compound_payloads
+                ),
             )
         else:
             resume_boundary = None
@@ -2055,6 +2076,10 @@ class MissionPlugin:
                 raise PluginContractError(
                     "Mission live planning requires the public planning.capture, control, and control.targets services"
                 ) from error
+        if self._pause_during_arm_planning:
+            if not capture_enabled:
+                raise PluginContractError("paused arm planning requires world_capture.enabled")
+            self._planning_pause = PlanningPause(context.services.require("physics.pause"))
         self._solver_session = solver_session
         self._direct_capture_geometry = self._world_capture.geometry
         self._run_id = context.run_id
@@ -2236,6 +2261,8 @@ class MissionPlugin:
         task: AdmittedBlueprint,
         checkpoint_action_ordinal: int,
         attachment_entity_ids: Mapping[str, str],
+        *,
+        compound_profiles: frozenset[str] = frozenset(),
     ) -> tuple[int, dict[str, CuroboAttachmentSelection]]:
         motion_count = 0
         selections: dict[str, CuroboAttachmentSelection] = {}
@@ -2251,7 +2278,10 @@ class MissionPlugin:
                     raise PluginContractError(
                         f"checkpoint prefix attachment object {motion.object!r} has no resolved entity"
                     )
-                key = _payload_key(motion.solver_profile, motion.link)
+                key = _payload_key(
+                    motion.solver_profile, motion.link,
+                    entity_id if motion.solver_profile in compound_profiles else None,
+                )
                 current = selections.get(key)
                 if motion.operation is AttachmentOperation.ATTACH:
                     if current is not None:
@@ -2896,9 +2926,11 @@ class MissionPlugin:
             raise PluginContractError("Task logical payload change conflicts with in-flight planning")
         self._logical_payload_transitions.add(key)
         try:
-            await self._execute_curobo_attachment_transition(
-                action_name=action_name, motion=motion, target=target, ordinal=ordinal,
-            )
+            pause = self._planning_pause
+            async with pause.hold(self._motion_timeout_s) if pause is not None else nullcontext():
+                await self._execute_curobo_attachment_transition(
+                    action_name=action_name, motion=motion, target=target, ordinal=ordinal,
+                )
         finally:
             self._logical_payload_transitions.remove(key)
 
@@ -2924,7 +2956,12 @@ class MissionPlugin:
         )
         if solver_backend is None or solver_backend.backend != "curobo":
             raise PluginContractError(f"cuRobo attachment profile {motion.solver_profile!r} is not a cuRobo solver")
-        selection_key = _payload_key(motion.solver_profile, motion.link)
+        selection_key = _payload_key(
+            motion.solver_profile, motion.link,
+            object_entity_id if (
+                isinstance(solver_backend.config, CuroboConfig) and solver_backend.config.compound_payloads
+            ) else None,
+        )
         current = self._curobo_attachment_selections.get(selection_key)
         if motion.operation is AttachmentOperation.ATTACH:
             if current is not None:
@@ -4780,6 +4817,12 @@ class MissionPlugin:
                     expected_geometry=True if physical_admission is not None else None,
                 )
                 path: tuple[tuple[float, ...], ...]
+                continuous_direct = (
+                    self._preserve_direct_joint_reference and isinstance(motion, JointMotion)
+                    and motion.completion == "all_frames_applied" and motion.goalset is None
+                    and physical_duration_s is None and not physical_hold_joint_ids
+                    and physical_admission is None and _release_reference_owner is None
+                )
                 if isinstance(motion, JointMotion):
                     captured_motion = motion
                     if physical_hold_joint_ids:
@@ -4798,6 +4841,28 @@ class MissionPlugin:
                         ),
                     )
                     path = (live.positions, positions)
+                    if continuous_direct:
+                        if reference_session is None:
+                            raise PluginContractError("direct joint continuity requires the owned session")
+                        references = self._control_references.positions(
+                            source.view.planning.run_id, source.view.planning.generation,
+                            reference_session.session_id, target.entity_id,
+                        )
+                        previous = {name: references[name] for name in motion.joints if name in references}
+                        if previous:
+                            if set(previous) != set(motion.joints):
+                                raise PluginContractError("direct joint continuity requires complete owned references")
+                            if any(not math.isfinite(value) for value in previous.values()):
+                                raise PluginContractError("direct joint continuity requires finite owned references")
+                            # Validate prior applied targets as explicit commands.
+                            # Contact compression is not an arm tracking error.
+                            self._bounded_direct_joint_endpoint(
+                                source.view.planning.scene_catalog, target,
+                                replace(motion, joints=previous), live.positions,
+                            )
+                            path = (tuple(previous.get(name, value) for name, value in zip(
+                                live.joint_ids, live.positions, strict=True,
+                            )), positions)
                 else:
                     wrapped = self._navigation_joint_positions(target, motion)
                     positions = self._continuous_navigation_joint_positions(
@@ -4946,12 +5011,21 @@ class MissionPlugin:
                             and result.raw.terminal is None
                             and result.track_results == ()
                         )
-                        if _release_reference_owner is not None and (
+                        if (_release_reference_owner is not None or continuous_direct) and (
                             not unsubmitted and (result.raw.terminal is None or not self._is_safe_freshness_retry(
                                 ControlValidationError(result.message), result.raw.terminal,
                             ))
                         ):
-                            raise PluginContractError("continuous release stale result did not prove zero application")
+                            if continuous_direct and reference_session is not None:
+                                self._control_references.forget_positions(
+                                    source.view.planning.run_id, source.view.planning.generation,
+                                    reference_session.session_id, target.entity_id, live.joint_ids,
+                                )
+                            raise PluginContractError(
+                                "continuous release stale result did not prove zero application"
+                                if _release_reference_owner is not None else
+                                "continuous direct joint stale result did not prove zero application"
+                            )
                         if attempt < _CAPTURE_STALE_RETRY_LIMIT:
                             continue
                         raise failure
@@ -4966,7 +5040,7 @@ class MissionPlugin:
                     control_observation = terminal.final_observation
                     if not isinstance(control_observation, ControlObservationRef):
                         raise PluginContractError("bounded joint command omitted final observation")
-                    if _release_reference_owner is not None and (
+                    if (_release_reference_owner is not None or continuous_direct) and (
                                 reference_session is None or self._session is not reference_session
                                 or any(isinstance(value, bool) or not isinstance(value, int)
                                        for value in (terminal.planned_frames, terminal.applied_frames))
@@ -4978,7 +5052,16 @@ class MissionPlugin:
                                 or control_observation.generation != source.view.planning.generation
                                 or (self._run_id, self._plan_digest) != (
                                     source.view.planning.run_id, source.view.planning.plan_digest)):
-                        raise PluginContractError("release reference requires exact complete actual frame application")
+                        if continuous_direct and reference_session is not None:
+                            self._control_references.forget_positions(
+                                source.view.planning.run_id, source.view.planning.generation,
+                                reference_session.session_id, target.entity_id, live.joint_ids,
+                            )
+                        raise PluginContractError(
+                            "release reference requires exact complete actual frame application"
+                            if _release_reference_owner is not None else
+                            "direct joint reference requires exact complete actual frame application"
+                        )
                 else:
                     control_observation = self._require_controller_convergence(
                         result.raw.terminal,
@@ -5657,9 +5740,25 @@ class MissionPlugin:
             item for item in planning.frame_catalog.frames
             if item.owner_entity_id == target.entity_id and item.name == selector
         )
-        if len(named_links) + len(named_frames) != 1:
+        if (len(named_links) > 1 or len(named_frames) > 1
+                or cls._captured_target_link_id(planning, target, selector) != owner_link_id):
             raise PluginContractError("logical payload anchor selector is missing or ambiguous")
         world = owners[0].frame_id
+        if named_links and named_frames:
+            # A component may expose the physical link again as a semantic frame.
+            # Accept that alias only when its captured pose proves identity.
+            poses = tuple(
+                item.target_T_source for item in planning.frame_transforms
+                if item.source_frame == named_frames[0].frame_id and item.target_frame == world
+            )
+            if len(poses) != 1:
+                raise PluginContractError("logical payload link alias lacks a unique captured transform")
+            delta = cls._fastsim_pose_transform(owners[0], world).inverse().compose(
+                cls._fastsim_pose_transform(poses[0], world),
+            )
+            if (any(abs(value) > 1e-9 for value in delta.position)
+                    or any(abs(value) > 1e-9 for value in delta.quaternion[1:])):
+                raise PluginContractError("logical payload link alias has a conflicting captured pose")
         world_T_anchor = cls._fastsim_pose_transform(owners[0], world).compose(
             cls._captured_target_link_offset(planning, target, selector, owner_link_id),
         )
@@ -7050,16 +7149,20 @@ class MissionPlugin:
                     history = CarrierSceneHistory(self._blueprint_scene_query, target.entity_id,
                                                   (names[0], names[1], names[2]), self._motion_timeout_s,
                                                   observations=self._carrier_observations)
-        try:
-            if history is not None:
-                await history.start()
-            return await self._submit_profiled_arm_observed(
-                target=target, motion=motion, ordinal=ordinal, pose_candidates=pose_candidates,
-                grasp_collision_entity_id=grasp_collision_entity_id, carrier_history=history,
-            )
-        finally:
-            if history is not None:
-                await history.close()
+        pause = self._planning_pause
+        if pause is not None and history is not None:
+            raise PluginContractError("paused arm planning does not support a moving carrier")
+        async with pause.hold(self._motion_timeout_s) if pause is not None else nullcontext():
+            try:
+                if history is not None:
+                    await history.start()
+                return await self._submit_profiled_arm_observed(
+                    target=target, motion=motion, ordinal=ordinal, pose_candidates=pose_candidates,
+                    grasp_collision_entity_id=grasp_collision_entity_id, carrier_history=history,
+                )
+            finally:
+                if history is not None:
+                    await history.close()
 
     async def _submit_profiled_arm_observed(
         self,
@@ -7165,8 +7268,10 @@ class MissionPlugin:
                 mesh_root,
             )
             self._curobo_mesh_store = mesh_store
+        retry_limit = (_CAPTURE_STALE_RETRY_LIMIT if self._arm_capture_stale_retries is None
+                       else self._arm_capture_stale_retries)
         settle_after: ControlObservationRef | None = None
-        for retry in range(_CAPTURE_STALE_RETRY_LIMIT + 1):
+        for retry in range(retry_limit + 1):
             if settle_after is not None:
                 await self._wait_for_carrier_settle(settle_after)
                 settle_after = None
@@ -7186,7 +7291,7 @@ class MissionPlugin:
                 # settling transient. Release the capture, then wait on committed
                 # simulation progress; fast cached captures must not exhaust the
                 # retry budget against the same physics tick.
-                if retry >= _CAPTURE_STALE_RETRY_LIMIT:
+                if retry >= retry_limit:
                     raise
                 self._publish(
                     "mission.curobo.carrier.settling",
@@ -7344,6 +7449,10 @@ class MissionPlugin:
                     projection,
                     grasp_collision_entity_id,
                 )
+                if isinstance(motion, PoseMotion) and motion.stationary_contact_links:
+                    collision_policy = replace(
+                        collision_policy, stationary_contact_links=motion.stationary_contact_links,
+                    )
                 posture_plan = None
                 if isinstance(motion, JointMotion):
                     authored = dict(motion.joints)
@@ -7937,7 +8046,7 @@ class MissionPlugin:
                     ee_goals=ee_goals,
                 )
             except _PlannedCarrierMoving as error:
-                if retry >= _CAPTURE_STALE_RETRY_LIMIT or revalidation is None:
+                if retry >= retry_limit or revalidation is None:
                     primary = error
                     raise
                 settle_after = revalidation.validated_at.observation_ref
@@ -7957,7 +8066,7 @@ class MissionPlugin:
                 # This trajectory is discarded and never reaches submission.
                 continue
             except PlanningCaptureError as error:
-                if error.code == "CAPTURE_STALE" and retry < _CAPTURE_STALE_RETRY_LIMIT:
+                if error.code == "CAPTURE_STALE" and retry < retry_limit:
                     logging.getLogger(__name__).warning(
                         "cuRobo arm capture retry ordinal=%s profile=%s attempt=%s capture=%s code=%s reason=%s",
                         ordinal, profile, attempt, planning.capture_id, error.code, error.message,
@@ -8024,6 +8133,10 @@ class MissionPlugin:
             "disabled_collision_ids_sample": collision_ids[:_CUROBO_PLAN_FAILURE_ID_SAMPLE_LIMIT],
             "disabled_collision_ids_sample_truncated": (len(collision_ids) > _CUROBO_PLAN_FAILURE_ID_SAMPLE_LIMIT),
             "disabled_collision_ids_sha256": _sha256_json(collision_ids),
+            **({"stationary_contact_links": policy.stationary_contact_links,
+                "stationary_contact_max_initial_penetration_m": 0.002,
+                "stationary_contact_numerical_tolerance_m": 1.0e-5}
+               if policy.stationary_contact_links else {}),
         }
 
     async def _wait_for_carrier_settle(self, after: ControlObservationRef | None) -> None:
@@ -9614,7 +9727,13 @@ class MissionPlugin:
                     interpolation=InterpolationMode.LINEAR,
                 ),
             ),
-            execution=ChunkExecutionPolicy(completion=completion),
+            execution=ChunkExecutionPolicy(
+                completion=completion,
+                idle=IdlePolicy(
+                    IdlePolicyKind.PAUSE_AT_BOUNDARY
+                    if self._planning_pause is not None else IdlePolicyKind.HOLD
+                ),
+            ),
             provenance=ControlProvenance(
                 producer=PLUGIN_ID,
                 producer_version=PLUGIN_VERSION,
@@ -9731,6 +9850,8 @@ class MissionPlugin:
                 f"Mission arm authority admission failed: {type(error).__name__}: {error}"
             ) from error
         try:
+            if self._planning_pause is not None:
+                await self._planning_pause.execute(session.session_id, chunk.chunk_id, self._motion_timeout_s)
             result = await submission.wait_result_async(self._motion_timeout_s)
             self._control_references.record(chunk, result)
         except BaseException:

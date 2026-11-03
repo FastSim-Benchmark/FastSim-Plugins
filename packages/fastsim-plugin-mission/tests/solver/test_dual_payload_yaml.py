@@ -113,3 +113,22 @@ def test_bad_payload_yaml_fails_before_backend_creation(dual_assets, invalid):
         kin["extra_collision_spheres"] = {"attached_object_right": 2}
     with pytest.raises(ConfigurationError):
         compile_solver_assets(assets)
+
+
+def test_per_anchor_capacity_keeps_both_payloads_without_equal_large_slots(dual_assets):
+    dual_assets["solver"]["config"].update(
+        attached_object_sphere_budget=24576,
+        attached_object_sphere_capacity_overrides={"left_hand": 3072},
+    )
+    result = compile_solver_assets(dual_assets).config["robot_config"]["robot_cfg"]["kinematics"]
+    assert result["extra_collision_spheres"] == {
+        "attached_object_left_hand": 3072, "attached_object_right_hand": 24576,
+    }
+
+
+@pytest.mark.parametrize("override", [{"missing": 8}, {"left_hand": 0},
+                                      {"left_hand": 17}, {"left_hand": True}])
+def test_invalid_anchor_capacity_rejected(dual_assets, override):
+    dual_assets["solver"]["config"]["attached_object_sphere_capacity_overrides"] = override
+    with pytest.raises(ConfigurationError):
+        compile_solver_assets(dual_assets)

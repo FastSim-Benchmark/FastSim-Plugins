@@ -8,6 +8,8 @@ defaults:
   motion_duration_s: 0.1
   motion_timeout_s: 30.0
   preserve_drive_reference: false
+  preserve_direct_joint_reference: false
+  pause_during_arm_planning: false
   solvers: {}
   navigation_projection:
     max_polygons: 500000
@@ -60,6 +62,10 @@ semantics:
           equals: true
       - scene.command
       - visualization
+      - service: physics.pause
+        when:
+          path: pause_during_arm_planning
+          equals: true
     session:
       defaults:
         freshness:
@@ -72,6 +78,9 @@ config_schema:
   type: object
   properties:
     preserve_drive_reference: {type: boolean}
+    preserve_direct_joint_reference: {type: boolean}
+    pause_during_arm_planning: {type: boolean}
+    arm_capture_stale_retries: {type: integer, minimum: 0, maximum: 16}
     stage_recognition:
       type: object
       required:

@@ -366,6 +366,85 @@ def _bindings(*, fit_spheres=_fit_spheres) -> CuroboBindings:
     )
 
 
+def _compound_context():
+    context, payload, attachment = _context(1, attached=True)
+    second = replace(
+        payload, object_id="second",
+        links=(CollisionLink("second-root", (CollisionElement("second/collision", Cuboid((.1, .1, .1))),)),),
+    )
+    other = replace(attachment, object_id="second", link_from_object=Transform((.4, 0., 0.)))
+    return replace(context,
+                   collision_world=replace(context.collision_world, objects=(*context.collision_world.objects, second)),
+                   attachments=RobotAttachmentState("robot", 1, (attachment, other)))
+
+
+def test_same_anchor_compound_is_opt_in_and_attests_every_member_without_truncating():
+    context = _compound_context()
+    legacy = CuroboBackend(CuroboConfig(robot_config=_robot_config(slots=16), device="cpu"))
+    assert isinstance(legacy.apply_arm_planning_context(context), Err)
+    backend = CuroboBackend(CuroboConfig(robot_config=_robot_config(slots=16), device="cpu",
+                                        compound_payloads=True, seed=17))
+    assert backend.apply_arm_planning_context(context) == Ok(None)
+    solver = _Solver()
+    backend._motion = solver
+    state = JointState("robot", FrameId.world(), ("joint_a",), (0.,))
+    native = SimpleNamespace(position=torch.zeros((1, 1)))
+    assert backend._sync_motion_attachment(_bindings(), solver, state, native, context.robot_root) is None
+    attestations = backend._payload_attestations
+    assert [a.object_id for a in attestations] == ["payload", "second"]
+    assert [a.actual_count for a in attestations] == [2, 2]
+    assert sum(int(s[3] > 0) for s in solver.attachment_manager.kinematics_params.link_spheres[0]) == 6
+    assert len({s.sphere_id for a in attestations for s in a.local_spheres}) == 4
+    for a in attestations:
+        assert len(a.world_spheres) == len(a.local_spheres) == a.actual_count
+        assert all(world.center_world_m[0] == pytest.approx(local.center_link_m[0] + .5)
+                   for local, world in zip(a.local_spheres, a.world_spheres, strict=True))
+    facts = dict(
+        identity=AlignmentIdentity("world", "a" * 64, "b" * 64),
+        joint_state_sha256="c" * 64, solver_root_world_pose=WorldPose((0., 0., 0.)),
+        link_world_poses=(), collision_spheres=(), obstacle_meshes=(),
+        admitted_obstacle_ids=(), excluded_obstacle_ids=(), attached_payload_spheres=attestations,
+    )
+    with pytest.raises(ValueError, match="distinct collision links"):
+        CuroboAlignmentFacts(**facts)
+    proven = CuroboAlignmentFacts(**facts, compound_payloads=True)
+    assert sum(member.actual_count for member in proven.payload_spheres) == 4
+    for changed in (
+        replace(attestations[1], anchor_link_id="another-anchor"),
+    ):
+        with pytest.raises(ValueError, match="same captured carrier"):
+            CuroboAlignmentFacts(**{**facts, "attached_payload_spheres": (attestations[0], changed)},
+                                compound_payloads=True)
+    with pytest.raises(ValueError, match="FK does not close"):
+        replace(attestations[1], anchor_world_pose=WorldPose((.1, 0., 0.)))
+    with pytest.raises(ValueError, match="sphere IDs must be disjoint"):
+        CuroboAlignmentFacts(**{**facts, "attached_payload_spheres": (
+            attestations[0], replace(attestations[0], object_id="other"))}, compound_payloads=True)
+    backend._detach_motion_attachment(solver)
+    assert not backend._payload_fits and not backend._payload_attestations
+    assert sum(int(s[3] > 0) for s in solver.attachment_manager.kinematics_params.link_spheres[0]) == 2
+
+
+def test_compound_capacity_failure_never_silently_discards_member_geometry():
+    context = _compound_context()
+    backend = CuroboBackend(CuroboConfig(robot_config=_robot_config(slots=16), device="cpu",
+                                        compound_payloads=True))
+    assert backend.apply_arm_planning_context(context) == Ok(None)
+    solver = _Solver()
+    state = JointState("robot", FrameId.world(), ("joint_a",), (0.,))
+    with pytest.raises(ConfigurationError, match="all certified member spheres"):
+        backend._sync_motion_attachment(_bindings(fit_spheres=_fit_nine_spheres), solver, state,
+                                         SimpleNamespace(position=torch.zeros((1, 1))), context.robot_root)
+    assert not backend._payload_fits and not backend._payload_attestations
+    assert sum(int(s[3] > 0) for s in solver.attachment_manager.kinematics_params.link_spheres[0]) == 2
+
+
+@pytest.mark.parametrize("value", [1, None, "true"])
+def test_compound_option_is_explicit_boolean(value):
+    with pytest.raises(TypeError, match="compound_payloads"):
+        CuroboConfig(robot_config={}, compound_payloads=value)
+
+
 def _collision_mesh_artifact_from_normalized_usd(
     source: Path,
     scale: float,
@@ -1542,3 +1621,27 @@ def test_public_rim_cpu_fit_passes_mission_frame_and_native_fk_attestation():
                            attached_object_sphere_clip_planes={"payload": ((0., 0., 1.), .003)})
     with pytest.raises(ValueError, match="RIM"):
         clipped._fit_attachment_spheres(bindings, payload, attachment, 50)
+
+
+@pytest.mark.parametrize("object_id", ["payload", "another-payload"])
+def test_object_fit_budget_is_forwarded_without_changing_native_capacity(object_id) -> None:
+    backend = CuroboBackend(CuroboConfig(
+        robot_config=_robot_config(slots=8), device="cpu",
+        attached_object_sphere_budget_overrides={object_id: 4},
+    ))
+    context, _, _ = _context(1, attached=True)
+    assert backend.apply_arm_planning_context(context) == Ok(None)
+    calls = []
+
+    def fit(mesh, **kwargs):
+        calls.append(kwargs)
+        return _fit_spheres(mesh, **kwargs)
+
+    backend._sync_motion_attachment(
+        _bindings(fit_spheres=fit), _Solver(),
+        JointState("robot", FrameId.world(), ("joint_a",), (0.0,)),
+        SimpleNamespace(position=torch.zeros((1, 1))), context.robot_root,
+    )
+    assert len(calls) == 1
+    assert calls[0]["num_spheres"] == (4 if object_id == "payload" else 16)
+    assert backend.config.attached_object_sphere_budget == 16

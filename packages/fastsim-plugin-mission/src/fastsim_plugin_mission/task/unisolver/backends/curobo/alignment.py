@@ -34,7 +34,8 @@ class _Digest(Protocol):
 
 
 _MAX_LINKS = 4_096
-_MAX_SPHERES = 16_384
+# Include base and payload facts up to the native signed-int16 index capacity.
+_MAX_SPHERES = 32_768
 # Scene006 has 8,340 non-robot collision elements in its public capture.
 # Keep a bounded evidence catalog without truncating scene geometry or weakening
 # identity, topology, and selected/excluded partition validation.
@@ -339,15 +340,15 @@ class AttachedCollisionSphereAttestation:
             raise ValueError("attached sphere count/capacity attestation is invalid")
         if requested_mode == "explicit_budget":
             assert requested_budget is not None
-            if actual_count > requested_budget or configured_capacity != requested_budget:
-                raise ValueError("explicit-budget attachment count must fit and equal its configured capacity")
+            if actual_count > requested_budget or configured_capacity < requested_budget:
+                raise ValueError("explicit-budget attachment count and budget must fit its configured capacity")
         if type(self.fallback_used) is not bool or type(self.used_convex_hull) is not bool:
             raise TypeError("attached sphere algorithm flags must be bool values")
         fit_type = _name(self.fit_type, "attached fit_type")
         if fit_type not in ("fast", "bounded", "rim"):
             raise ValueError("attached sphere attestation must identify a supported public fit type")
         if fit_type == "rim" and (
-            requested_mode != "explicit_budget" or not 4 <= actual_count <= configured_capacity <= 50
+            requested_mode != "explicit_budget" or not 4 <= actual_count == requested_budget <= 50
             or self.fallback_used or self.used_convex_hull
         ):
             raise ValueError(
@@ -859,6 +860,7 @@ class CuroboAlignmentFacts:
     loaded_pose_attestation: LoadedObstaclePoseAttestation | None = None
     attached_spheres: AttachedCollisionSphereAttestation | None = None
     attached_payload_spheres: tuple[AttachedCollisionSphereAttestation, ...] = ()
+    compound_payloads: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.identity, AlignmentIdentity):
@@ -883,10 +885,20 @@ class CuroboAlignmentFacts:
             "sphere_id",
         )
         attachments = self.payload_spheres
+        if type(self.compound_payloads) is not bool:
+            raise TypeError("compound_payloads must be a bool")
         if len({item.object_id for item in attachments}) != len(attachments):
             raise ValueError("payload attestations must have unique object IDs")
         if len({item.sphere_link_id for item in attachments}) != len(attachments):
-            raise ValueError("independent payload attestations require distinct collision links")
+            if not self.compound_payloads:
+                raise ValueError("independent payload attestations require distinct collision links")
+            carriers: dict[str, AttachedCollisionSphereAttestation] = {}
+            for item in attachments:
+                previous = carriers.setdefault(item.sphere_link_id, item)
+                if (item.anchor_link_id != previous.anchor_link_id
+                        or item.anchor_world_pose != previous.anchor_world_pose
+                        or item.sphere_link_world_pose != previous.sphere_link_world_pose):
+                    raise ValueError("compound payload attestations require the same captured carrier")
         base_ids = {item.sphere_id for item in self.collision_spheres}
         for attachment in attachments:
             attached_ids = {item.sphere_id for item in attachment.world_spheres}

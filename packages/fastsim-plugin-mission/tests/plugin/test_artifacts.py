@@ -40,6 +40,7 @@ def test_plugin_manifest_declares_the_deployment_boundary() -> None:
         {"service": "planning.capture", "when": {"path": "world_capture.enabled", "equals": True}},
         "scene.command",
         "visualization",
+        {"service": "physics.pause", "when": {"path": "pause_during_arm_planning", "equals": True}},
     ]
 
 

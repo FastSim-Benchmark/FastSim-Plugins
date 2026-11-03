@@ -61,7 +61,7 @@ extra_links:
 Explicit slots must have distinct URDF parents below the selected model root,
 unique joint names and identity `FIXED` transforms. Optional
 `extra_collision_spheres` must name declared slots and match
-`config.attached_object_sphere_budget` per slot. If `attachments` also names an
+the configured anchor capacity (default `config.attached_object_sphere_budget`) per slot. If `attachments` also names an
 explicit slot's parent, its contact exclusions are merged into that slot rather
 than creating or replacing another one. Unknown anchors, movable links, slot
 collisions and inconsistent capacities fail before native solver construction.
@@ -72,6 +72,45 @@ and keeps them out of the selectable task EEs. Sphere fitting, capacity checks,
 captured geometry digests, link-local readback and world-frame FK attestation
 apply independently to each payload. A partial upload failure rolls back all
 payload slots; a failed rollback invalidates the native planner.
+
+Profiles for the same robot in one solver session share a bounded, four-entry
+CPU cache of certified object-local shape fits. Geometry, fit policy and fitter
+identity must match. Each use still recomputes grasp-frame conversion, float32
+checks and native attestations; native tensors are not shared by this cache.
+Different robots or sessions do not share it, and closing a backend clears it.
+
+Optional `config.attached_object_sphere_capacity_overrides` maps declared anchor
+links to smaller capacities, for example `{left_gripper_center: 3072}`. Values
+must be positive integers no greater than the global budget; other anchors keep
+the global allocation. Per-object fitting budgets remain controlled by
+`attached_object_sphere_budget_overrides` and must fit the actual selected slot.
+Omitting the option preserves existing behavior. Insufficient capacity rejects
+the payload instead of truncating geometry or disabling collision checks.
+
+Optional `config.attached_object_active_capacity_only: true` is available for
+fixed-model motion planning. All profiles still declare the same complete anchor
+topology. Native motion models reserve the full authored capacity for each
+currently registered payload, and one inactive negative-radius placeholder for
+each unoccupied slot. No occupied geometry is dropped. Changing the active anchor
+set retires the previous native motion model and rebuilds world/payload readback;
+the aggregate sphere index limit is checked before allocation. FK anchor links,
+physical collisions, fitting tolerances and active-payload attestations remain
+unchanged. The default is `false`; legacy structural-profile planning rejects
+this option. A logical payload registration never creates a physical connection.
+
+For fixed models, `config.warmup_on_first_capture: true` may defer synthetic
+motion warmup until a captured numeric motion configuration is available. The
+complete public FK model remains prepared; the first motion model still runs the
+ordinary warmup before loading and attesting the captured world or planning the
+task path. This avoids warming a whole mobile/bimanual coordinate space for a
+fixed-carrier single-arm task. Default `false` keeps eager preparation unchanged.
+
+Optional `config.warmup_on_model_rebuild: false` keeps a successfully completed
+profile warmup when captured fixed transforms or active capacities require a new
+native planner. The first warmup still runs; only repeated synthetic warmup
+queries are skipped. New planner resources, world loading, geometry attestations
+and native trajectory checks are still performed. The default `true` preserves
+warmup after every rebuild. Closing the backend clears the warmup state.
 
 After physically gripping the phone and charger, use explicit Motions in a
 custom Action (the following is its `motions` mapping):
@@ -99,6 +138,16 @@ complete collision geometry. Existing Motions omitting `link` keep the legacy
 profile-owned `attached_object` anchor. Explicit anchors allow two payloads in
 one profile. Different profiles on the same robot also share all registered
 payloads for planning. Registration is fenced against concurrent planning.
+
+With the existing optional `config.compound_payloads: true`, one profile may
+register multiple distinct objects on the same anchor. Mission keys each such
+registration by profile, anchor and resolved object identity; detach removes
+only the specified object, including after checkpoint restoration. Duplicate
+registration of the same object still fails. The default `false` keeps the
+one-object-per-profile-and-anchor rule. The backend retains every member's
+geometry, fit/capacity checks and captured collision-filter metadata in the
+compound model. It is a co-moving planning snapshot, not a physical constraint;
+articulated member motion must still be checked in simulation.
 
 A left-arm Joint/Pose plan retains the right-hand payload, and vice versa.
 Joint holds control which coordinates may move; a shared base/torso can move

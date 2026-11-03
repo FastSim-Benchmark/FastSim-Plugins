@@ -39,6 +39,7 @@ def _pose(xyz, yaw=0.0, world="world"):
 
 def _fixture():
     plugin = object.__new__(MissionPlugin)
+    plugin._planning_pause = None
     target = SimpleNamespace(actor="arm", entity_id="robot")
     selection = CuroboAttachmentSelection("cup")
     plugin._pose_entity_ids = {"cup": "cup"}
@@ -79,6 +80,46 @@ def _fixture():
         solver_profile="curobo", ee="tcp",
     )
     return plugin, target, planning, motion, root
+
+
+@pytest.mark.parametrize("case", ("identity", "quaternion_sign", "offset", "rotation", "foreign_owner",
+                                  "duplicate_frame", "duplicate_link", "missing_transform"))
+def test_physical_link_semantic_alias_requires_unique_identical_captured_pose(case):
+    plugin, target, planning, _motion, _root = _fixture()
+    frame = planning.frame_catalog.frames[0]
+    frame.name = "tool"
+    planning.frame_transforms[0].target_T_source = _pose((1., 3., 3.), math.pi)
+    if case == "quaternion_sign":
+        pose = planning.frame_transforms[0].target_T_source
+        planning.frame_transforms[0].target_T_source = Pose(
+            pose.frame_id, pose.xyz_m, tuple(-q for q in pose.quat_xyzw),
+        )
+    elif case == "offset":
+        planning.frame_transforms[0].target_T_source = _pose((1., 3., 3.001), math.pi)
+    elif case == "rotation":
+        planning.frame_transforms[0].target_T_source = _pose((1., 3., 3.), math.pi + .001)
+    elif case == "foreign_owner":
+        planning.scene_catalog.links += (SimpleNamespace(
+            entity_id="robot", link_id="robot/other", authored_name="other",
+        ),)
+        frame.owner_link_id = "robot/other"
+    elif case == "duplicate_frame":
+        planning.frame_catalog.frames *= 2
+    elif case == "duplicate_link":
+        planning.scene_catalog.links *= 2
+    elif case == "missing_transform":
+        planning.frame_transforms = ()
+    if case in {"identity", "quaternion_sign"}:
+        actual = plugin._captured_object_to_target_link(planning, target, "cup", "tool", "robot/tool")
+        expected = (_pose((1., 2., 3.), math.pi / 2), _pose((1., 3., 3.), math.pi))
+        relation = plugin._fastsim_pose_transform(expected[0], "world").inverse().compose(
+            plugin._fastsim_pose_transform(expected[1], "world"),
+        )
+        assert actual.position == pytest.approx(relation.position)
+        assert actual.quaternion == pytest.approx(relation.quaternion)
+    else:
+        with pytest.raises(PluginContractError):
+            plugin._captured_object_to_target_link(planning, target, "cup", "tool", "robot/tool")
 
 
 @pytest.mark.parametrize("tools, expected", [

@@ -507,6 +507,10 @@ def test_factory_manifest_and_index_share_one_identity() -> None:
         },
         "scene.command",
         "visualization",
+        {
+            "service": "physics.pause",
+            "when": {"path": "pause_during_arm_planning", "equals": True},
+        },
     ]
     assert manifest["defaults"]["checkpoint"] == {"enabled": False}
     assert manifest["defaults"]["world_capture"] == {"enabled": False, "geometry": False}
