@@ -82,6 +82,11 @@ awaits completion before declaring itself prepared. Cancellation drains that
 thread and closes any returned session. Initial cuRobo warmup uses an empty
 world; the first captured world is still loaded and attested before planning.
 World capacity or mesh replacements may require a rebuilt, warmed planner.
+Runtime cuRobo yaw-bound and planar derivative configuration also use retained
+worker threads: changing held coordinates can retire a planner, so a later
+configuration call may warm it again. Control and planning heartbeats remain
+schedulable during this work; cancellation drains the worker before cleanup.
+Preparation timeouts and heartbeat deadlines remain separate budgets.
 
 cuRobo advertises `world.attachment_control` for its MotionPlanner path and
 accepts independent payloads in distinct predeclared collision slots from the exact

@@ -265,6 +265,7 @@ from .task.unisolver import (
     PosePlanRequest,
     RobotAttachmentState,
     RobotRootState,
+    SolverSessionError,
     Transform,
     UniSolverSession,
 )
@@ -7317,7 +7318,7 @@ class MissionPlugin:
                         bounds = (max(bounds[0], authored_yaw_bounds[0]), min(bounds[1], authored_yaw_bounds[1]))
                         if self._solver_session is None:
                             raise PluginContractError("Mission arm solver session is unavailable")
-                        applied = self._solver_session.configure_motion(
+                        applied = await self._configure_runtime_arm_motion(
                             profile, replace(numeric,
                                              position_bounds=dict(numeric.position_bounds) | {yaw_name: bounds}),
                         )
@@ -7331,7 +7332,7 @@ class MissionPlugin:
                         physical_motion_configuration,
                         position_bounds=dict(physical_motion_configuration.position_bounds) | {yaw_name: bounds},
                     )
-                derivative_projection = self._configure_planar_derivative_configuration(
+                derivative_projection = await self._configure_planar_derivative_configuration(
                     profile, physical_motion_configuration, start.joint_names,
                     solver_carrier_joint_ids, carrier_anchor,
                 )
@@ -8707,7 +8708,21 @@ class MissionPlugin:
             "numerical_to_physical_xy_columns": columns, "quantities": quantities,
             "physical_caps_relaxed": False, "authored_profile_changed": False}
 
-    def _configure_planar_derivative_configuration(
+    async def _configure_runtime_arm_motion(
+        self, solver_profile: str, configuration: MotionConfiguration,
+    ) -> SolverOk[None] | SolverErr[SolverSessionError]:
+        if self._solver_session is None:
+            raise PluginContractError("Mission arm solver session is unavailable")
+        # Changing held coordinates can retire the native planner. A subsequent
+        # configure_motion may prepare and warm it again while sessions are live.
+        return await self._run_retained_thread(
+            "curobo-runtime-motion-configuration",
+            self._solver_session.configure_motion,
+            solver_profile,
+            configuration,
+        )
+
+    async def _configure_planar_derivative_configuration(
         self, solver_profile: str, configuration: MotionConfiguration,
         joint_names: tuple[str, ...], carrier_joint_ids: tuple[str, ...],
         anchor: tuple[float, float, float] | None,
@@ -8718,7 +8733,7 @@ class MissionPlugin:
         if anchor is not None:
             if self._solver_session is None:
                 raise PluginContractError("Mission arm solver session is unavailable")
-            applied = self._solver_session.configure_motion(solver_profile, local)
+            applied = await self._configure_runtime_arm_motion(solver_profile, local)
             if isinstance(applied, SolverErr):
                 raise PluginContractError(f"projected derivative configuration rejected: {applied.error.message}")
         return evidence
