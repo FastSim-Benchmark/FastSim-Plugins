@@ -361,3 +361,23 @@ async def test_episode_runner_pauses_at_simulation_cap_without_waiting_for_600_s
     terminal = json.loads((tmp_path / "run-result.json").read_text())
     assert terminal["status"] == "simulation_time_limit" and terminal["sim_duration_s"] == 300
     assert application.paused
+
+
+def test_explicit_operator_confirmed_physical_failure_preserves_scores_without_claiming_ik_or_timeout():
+    engine=AtomicEvaluator(spec(2,duration_s=80),SimpleNamespace(links=(),articulations=()))
+    for t in [0,.1,.2]:
+        engine.update(snapshot(t,{'box0':1,'box1':0}))
+    report=engine.report(dict(status='task_failed',sim_duration_s=.2,
+        task_failure=dict(kind='operator_confirmed_physical_failure',reason='object_dropped')))
+    assert report['validity']=='valid' and report['success'] is False
+    assert report['total_score']==50 and [a['score'] for a in report['actions'].values()]==[100,0]
+    assert report['operator_confirmed_failure'] is True
+    assert report['controller_failure'] is False and report['time_limit_exceeded'] is False
+    assert report['window_complete'] is False and report['physical_prefix_complete'] is True
+
+
+def test_unconfirmed_operator_stop_keeps_unknown_instead_of_fabricating_model_failure():
+    engine=AtomicEvaluator(spec(2,duration_s=80),SimpleNamespace(links=(),articulations=()))
+    engine.update(snapshot(0,{'box0':1,'box1':0}))
+    report=engine.report(dict(status='task_failed',sim_duration_s=0))
+    assert report['validity']=='invalid' and report['total_score'] is None

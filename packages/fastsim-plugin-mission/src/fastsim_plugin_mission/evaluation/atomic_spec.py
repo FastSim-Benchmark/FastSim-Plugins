@@ -365,7 +365,7 @@ def parse_document(raw, robot_manifests, *, place_overrides=None):
             raise ValueError("Atomic object binding is required")
         attempt = atom.get("gripper_attempt")
         if attempt is not None:
-            if not isinstance(attempt, dict) or set(attempt) != {"joint", "ordinal", "open_position_m", "tolerance_m"}:
+            if not isinstance(attempt, dict) or set(attempt) - {"close_position_m"} != {"joint", "ordinal", "open_position_m", "tolerance_m"}:
                 raise ValueError("Invalid physical gripper attempt rule")
             if (
                 not isinstance(attempt["joint"], str)
@@ -382,6 +382,11 @@ def parse_document(raw, robot_manifests, *, place_overrides=None):
                 or attempt["tolerance_m"] <= 0
             ):
                 raise ValueError("Gripper attempt positions require finite SI values")
+        if attempt is not None and "close_position_m" in attempt:
+            close = attempt["close_position_m"]
+            if (type(close) not in (int, float) or not math.isfinite(close)
+                    or close == attempt["open_position_m"]):
+                raise ValueError("Gripper closing reference requires a distinct finite SI position")
         if atom["kind"] == "grasp":
             config_defaults = {
                 k: p.default
@@ -398,6 +403,14 @@ def parse_document(raw, robot_manifests, *, place_overrides=None):
         if atom["kind"] == "place":
             from .placement_policy import distance_only
 
+            if "completion_rule" in atom:
+                from .place_completion import default_rule
+                rule = atom["completion_rule"]
+                if (not isinstance(rule, dict) or set(rule) != set(default_rule())
+                        or rule.get("policy") != "released_stable/1"
+                        or any(type(rule[k]) not in (int, float) or not math.isfinite(rule[k]) or rule[k] <= 0
+                               for k in default_rule() if k != "policy")):
+                    raise ValueError("Invalid released-stable placement completion rule")
             if distance_only(atom):
                 atom.setdefault("goal_quat_xyzw", [0, 0, 0, 1])
             required = ("goal_xyz_m",) if distance_only(atom) else ("goal_xyz_m", "goal_quat_xyzw", "release_joint", "release_position_m")

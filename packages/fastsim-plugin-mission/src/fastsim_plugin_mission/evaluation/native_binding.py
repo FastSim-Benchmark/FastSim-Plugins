@@ -231,5 +231,41 @@ def semantic_inputs(source, project, robots, *, source_path, asset_library=None,
     read_goal.read_resource = read_resource
     read_goal.read_static_frame = read_static_frame
     read_goal.resource_reads = resource_reads
+    read_goal.infer_world_goal_receiver = lambda goals, excluded: infer_world_goal_receiver(source, project_context(), goals, excluded)
 
     return robots, read_goal, references
+
+
+def infer_world_goal_receiver(source, context, goals, excluded_entities):
+    """Bind only a unique unmanipulated receiver containing every source goal.
+
+    Collision bounds resolve semantic ownership only. The independent runtime
+    surface reader still requires exact collision surfaces within 5 mm.
+    """
+    import numpy as np
+    from pxr import Usd
+    from .fruit import _rotation
+    from .fruit_geometry import _collision_mesh_data
+    candidates=[]
+    for name, definition in source['scenario']['scene'].get('objects',{}).items():
+        entity='objects.'+name
+        if entity in excluded_entities:continue
+        selected=context.registry.resolve(definition['use'],source.get('backend','isaaclab'))
+        variant=plain(selected.manifest.variants[selected.variant_name])
+        resource=variant.get('resources',{}).get('model',{})
+        if not resource.get('sha256'):continue
+        owner=Path(selected.resource_source)
+        if not owner.is_absolute():owner=Path(selected.manifest.source)
+        model=context.resolver.resolve(resource['uri'],base_dir=owner.parent,expected_sha256=resource['sha256'])
+        stage=Usd.Stage.Open(str(model.local_path))
+        if stage is None:continue
+        points,*_= _collision_mesh_data(stage,np.asarray(definition.get('scale',[1.,1.,1.])))
+        pose=definition.get('pose',{});points=points@_rotation(pose.get('quat_xyzw',[0,0,0,1])).T+np.asarray(pose.get('xyz_m',[0,0,0]))
+        lower,upper=points.min(axis=0),points.max(axis=0)
+        values=np.asarray([g['xyz_m'] for g in goals])
+        if np.all(values>=lower-1e-6) and np.all(values<=upper+1e-6):
+            candidates.append(dict(support_entity_id=entity,support_link_id=None,threshold_m=.005,
+                binding_source='source_world_goals_unique_unmanipulated_collision_receiver',
+                provenance=dict(model_sha256=resource['sha256'],world_bounds_min_m=lower.tolist(),world_bounds_max_m=upper.tolist(),
+                    candidate_policy='all authored goal candidates inside the sole source receiver collision bounds',bounds_used_as_contact_evidence=False)))
+    return candidates[0] if len(candidates)==1 else None

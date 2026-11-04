@@ -519,8 +519,33 @@ class SourceTargetResolver:
             values.update({name: None for name in conditional})
             if set(values) - set(state.positions):
                 raise ValueError("Source joint goal names unavailable joints")
+            retained_frames = set(state.overrides)
             self._invalidate(state, model["tree"], changed)
             state.positions.update(values)
+            # A finite joint goalset declares alternatives, not simultaneously
+            # unknown scalar joints. Preserve their FK poses without selecting
+            # an IK branch or assuming a candidate was executed.
+            if (motion.goalset is not None and motion.goalset.candidates
+                    and not motion.goalset.samples and not conditional):
+                if len(motion.goalset.candidates) > 256:
+                    raise ValueError("Source finite joint goalset exceeds candidate limit")
+                native = self.robot_manifests.get("robots." + entity, self.robot_manifests.get(entity, {}))
+                retained_frames.update(native.get("semantics", {}).get("planning_frames", {}).get("entries", {}))
+                retained_frames.update(self.config.get("config", {}).get("robots", {}).get(alias, {}).get("tool_frames", ()))
+                for frame in sorted(retained_frames):
+                    if frame not in model["tree"].links:
+                        continue
+                    candidates = []
+                    for alternative in motion.goalset.candidates:
+                        try:
+                            pose = model["root"].compose(model["tree"].pose(
+                                frame, {**state.positions, **alternative}))
+                        except ValueError:
+                            candidates = []
+                            break
+                        candidates.append(pose)
+                    if candidates:
+                        state.overrides[frame] = tuple(candidates)
         elif isinstance(motion, NavigationMotion):
             raise ValueError(
                 "Source navigation changes the robot base; derived FK needs an explicit base-state mapping"

@@ -13,6 +13,35 @@ from .placement_policy import compile_bindings, distance_only, requires_surface
 from .time_budget import MAX_SIM_DURATION_S, evaluation_deadline_s
 
 
+# Measured fingers can rebound briefly while settling against an object.
+# A new attempt requires a continuously observed opening, not one sample.
+GRIPPER_OPEN_CONFIRMATION_S = 0.2
+
+
+def _advance_gripper_attempt(watch, value, now):
+    delta = value - watch["open_position_m"]
+    close = watch["close_position_m"]
+    travel = (abs(delta) if close is None else
+              delta * (1 if close > watch["open_position_m"] else -1))
+    previous = watch.get("last_observed_time_s")
+    if previous is None or now - previous > 0.25 + 1e-9:
+        watch["opening_since_s"] = None
+    watch["last_observed_time_s"] = now
+    if not watch["closed"]:
+        if travel > watch["tolerance_m"]:
+            watch["ordinal"] += 1
+            watch["closed"] = True
+        watch["opening_since_s"] = None
+    elif travel <= watch["tolerance_m"] * 0.5:
+        if watch.get("opening_since_s") is None:
+            watch["opening_since_s"] = now
+        if now - watch["opening_since_s"] >= GRIPPER_OPEN_CONFIRMATION_S - 1e-9:
+            watch["closed"] = False
+            watch["opening_since_s"] = None
+    else:
+        watch["opening_since_s"] = None
+
+
 class AtomicEvaluator:
     def __init__(self, spec, catalog):
         self.spec = spec
@@ -113,6 +142,7 @@ class AtomicEvaluator:
                         joint_id=matches[0].joint_id,
                         open_position_m=attempt["open_position_m"],
                         tolerance_m=attempt["tolerance_m"],
+                        close_position_m=attempt.get("close_position_m"),
                         ordinal=0,
                         closed=False,
                         available=False,
@@ -123,6 +153,12 @@ class AtomicEvaluator:
                     attempt["tolerance_m"],
                 ):
                     raise ValueError("Inconsistent gripper attempt opening rules")
+                old_close, new_close = watch["close_position_m"], attempt.get("close_position_m")
+                if ((old_close is None) != (new_close is None) or
+                        (old_close is not None and
+                         (old_close - watch["open_position_m"]) *
+                         (new_close - watch["open_position_m"]) <= 0)):
+                    raise ValueError("Inconsistent gripper closing direction")
                 state["attempt_identity"] = identity
             if atom["kind"] == "button":
                 joints = [
@@ -185,6 +221,10 @@ class AtomicEvaluator:
                 state["support_binding_error"] = (
                     "source_support_link_unavailable" if support_link and len(matches) != 1 else None
                 )
+                if atom.get("completion_rule"):
+                    from .place_completion import ReleasedPlaceDetector
+                    state["release_stability"] = ReleasedPlaceDetector(atom, catalog,
+                        support_link_id=state.get("support_link_id") or state.get("goal_reference_link_id"))
                 metrics = dict(position=dict(
                     kind="position_error", entity_id=atom["object_entity_id"],
                     target=atom["goal_xyz_m"], tolerance=atom["position_tolerance_m"],
@@ -192,8 +232,9 @@ class AtomicEvaluator:
                 metrics["place_region"] = dict(
                     metrics["position"], tolerance=atom["place_tiers_m"][-1][0],
                 )
-                # Orientation/opening/hold are not gates. Only the explicitly
-                # configured position-only policy omits surface admission.
+                # Distance determines the score tier; orientation is not a gate.
+                # Released-stable completion is applied separately below.
+                # Only explicit position-only policy omits surface admission.
                 finish, hold, transition = ["place_region"], 0.0, False
             elif atom["kind"] == "metrics":
                 metrics = {k: dict(v) for k, v in atom["metrics"].items()}
@@ -279,11 +320,10 @@ class AtomicEvaluator:
 
             watch["available"] = value is not None and math.isfinite(value)
             if not watch["available"]:
+                watch["opening_since_s"] = None
+                watch["last_observed_time_s"] = None
                 continue
-            closed = abs(value - watch["open_position_m"]) > watch["tolerance_m"]
-            if closed and not watch["closed"]:
-                watch["ordinal"] += 1
-            watch["closed"] = closed
+            _advance_gripper_attempt(watch, value, now)
         for key, state in self.states.items():
             atom = state["atom"]
             if atom.get("gripper_attempt") and atom["kind"] != "place":
@@ -429,6 +469,15 @@ class AtomicEvaluator:
                         self.events.append(dict(event, atomic_task_id=key))
             if distance_only(atom):
                 self._update_placement_cycle(state, now)
+            if atom["kind"] == "place" and "release_stability" in state:
+                position = state["values"].get("position")
+                region = (position is not None and position.validity == "valid"
+                          and position.value <= atom["place_tiers_m"][-1][0])
+                if requires_surface(atom):
+                    surface = state.get("surface_proximity", {})
+                    region = region and surface.get("validity") == "valid" and surface.get("passed") is True
+                state["release_stability"].update(snapshot,
+                    eligible=state.get("placement_cycle_eligible", True), region_ready=bool(region))
             reading = self._action(state, False, True)
             if self.current_state_scoring and reading["status"] != "completed":
                 if state["completion"] is not None:
@@ -628,7 +677,9 @@ class AtomicEvaluator:
             surface_valid = not surface_required or surface["validity"] == "valid"
             cycle_ready = state.get("placement_cycle_eligible", True)
             near_surface = not surface_required or (surface_valid and surface["passed"] is True)
-            eligible = position_valid and near_surface and cycle_ready
+            completion = state["release_stability"].last_result if "release_stability" in state else None
+            lifecycle_ready = completion is None or completion.get("passed") is True
+            eligible = position_valid and near_surface and cycle_ready and lifecycle_ready
             if eligible:
                 score = float(next((s for threshold, s in atom["place_tiers_m"]
                                     if position.value <= threshold), 0))
@@ -639,6 +690,10 @@ class AtomicEvaluator:
             metrics = {k: asdict(v) for k, v in values.items()}
             if surface_required:
                 metrics["surface_proximity"] = deepcopy(surface)
+            if completion is not None:
+                metrics["release_stability"] = deepcopy(completion)
+                metrics["released"] = dict(passed=completion.get("released"),
+                    value=completion.get("release_error_m"),unit="m",validity=completion["validity"])
             reason = (None if passed else surface.get("reason") or "surface_proximity_unavailable"
                       if not surface_valid else "awaiting_source_placement_cycle" if not cycle_ready
                       else "support_surface_gap_not_met" if not near_surface else "goal_root_distance_not_met")
@@ -655,6 +710,11 @@ class AtomicEvaluator:
                 placement_cycle_eligible=cycle_ready,
                 rule=dict(position_only=True, position_tolerance_m=atom["place_tiers_m"][-1][0]),
             )
+            if completion is not None:
+                detail.update(completion_rule=deepcopy(atom["completion_rule"]),
+                    stable_release_observed=completion.get("passed") is True)
+                if not lifecycle_ready:
+                    reason = completion.get("reason") or reason
             if surface_required:
                 detail["rule"].update(surface_gap_threshold_m=surface["threshold_m"],
                                       surface_evidence_source="geometry_surface_proximity")
@@ -688,6 +748,8 @@ class AtomicEvaluator:
         surface_unavailable = (requires_surface(atom) and state["completion"] is None
                                and metrics["surface_proximity"]["validity"] != "valid")
         valid = valid and not surface_unavailable
+        if kind == "place" and "release_stability" in state and state["completion"] is None:
+            valid = valid and state["release_stability"].last_result.get("validity") == "valid"
         if not valid:
             score = None
             status = "unknown"
@@ -757,9 +819,14 @@ class AtomicEvaluator:
             and result.get("status") == "failed"
             and result.get("controller_failure", {}).get("kind") in {"ik_rejection", "controller_failure"}
         )
+        operator_failed = bool(
+            final and result.get("status") == "task_failed"
+            and result.get("task_failure", {}).get("kind") == "operator_confirmed_physical_failure"
+            and result.get("task_failure", {}).get("reason")
+        )
         window_errors = []
         if final:
-            if not normal and not controller_failed:
+            if not normal and not controller_failed and not operator_failed:
                 window_errors.append("execution_did_not_complete_admitted_window")
             elif (
                 self.first_time is None
@@ -770,7 +837,7 @@ class AtomicEvaluator:
                 window_errors.append("physical_evidence_window_incomplete")
         if self.max_gap > 0.25 + 1e-9:
             window_errors.append("physical_snapshot_gap")
-        usable = (normal or controller_failed) and not window_errors
+        usable = (normal or controller_failed or operator_failed) and not window_errors
         time_limit_exceeded = bool(
             final
             and usable
@@ -781,7 +848,7 @@ class AtomicEvaluator:
         if window_errors:
             for a in actions.values():
                 a.update(status="unknown", score=None, success=None, success_indicator=None, validity="invalid")
-        if controller_failed or time_limit_exceeded:
+        if controller_failed or time_limit_exceeded or operator_failed:
             for key, a in actions.items():
                 a["controller_terminated"] = controller_failed
                 a["time_limit_terminated"] = time_limit_exceeded
@@ -793,6 +860,8 @@ class AtomicEvaluator:
                     if self.states[key]["completion"] is not None
                     else "simulation_time_limit_terminal_result"
                     if time_limit_exceeded and a["validity"] == "valid"
+                    else "operator_confirmed_physical_failure"
+                    if operator_failed and a["validity"] == "valid"
                     else "controller_failure_terminal_result"
                     if a["validity"] == "valid"
                     else "evidence_fault"
@@ -811,7 +880,7 @@ class AtomicEvaluator:
             None
             if self.current_state_scoring and (not final or not valid)
             else False
-            if controller_failed or time_limit_exceeded
+            if controller_failed or time_limit_exceeded or operator_failed
             else physical_completion(self.spec, actions)
             if final and valid
             else None
@@ -839,8 +908,12 @@ class AtomicEvaluator:
                    "preserves earned scores and fails unfinished atoms")
                 + (" Placement first requires same-stamp geometric proximity to its source-bound support surface "
                    "(default 5mm; not a measured contact force), then object-root distance tiers 5/8/10cm "
-                   "earn 100/80/60. Missing surface evidence remains unknown; orientation/opening are not gates. "
-                   "Only a verified source-attempt-matched placement can confirm its grasp."
+                   "earn 100/80/60. Missing surface evidence remains unknown; orientation is not a gate. "
+                   + ("New placements require observed gripper release, continuous goal/surface admission and "
+                      "support-relative positional stability for the declared hold interval before completion. "
+                      if any(a.get("completion_rule") for a in self.spec["atoms"] if a["kind"] == "place")
+                      else "This historical specification has no release/stability completion gate. ")
+                   + "Only a verified source-attempt-matched placement can confirm its grasp."
                    if any(requires_surface(a) for a in self.spec["atoms"]) else "")
                 + (" Explicit position_only/2 placements use only object-root 3D distance tiers 5/8/10cm "
                    "for 100/80/60 points; beyond 10cm earns zero. They do not read or require surface geometry, "
@@ -866,7 +939,9 @@ class AtomicEvaluator:
             time_limit_exceeded=time_limit_exceeded,
             max_sim_duration_s=MAX_SIM_DURATION_S,
             evaluation_deadline_s=evaluation_deadline_s(self.spec),
-            terminal_failure_settled=bool((controller_failed or time_limit_exceeded) and valid),
+            terminal_failure_settled=bool((controller_failed or time_limit_exceeded or operator_failed) and valid),
+            operator_confirmed_failure=operator_failed,
+            task_failure_detail=result.get("task_failure") if final else None,
             physical_prefix_complete=bool(usable),
             evidence_errors=window_errors + [k + ":" + v for k, s in self.states.items() for v in sorted(s["errors"])],
             sim_time_s=self.previous.evidence.sim_time_s if self.previous else 0.0,

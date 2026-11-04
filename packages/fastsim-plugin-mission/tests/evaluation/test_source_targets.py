@@ -132,7 +132,7 @@ def test_explicit_object_target_uses_reference_frame_and_ignores_ee_trans():
 
 def test_ambiguous_grasp_is_rejected_but_prior_overwritten_candidates_are_allowed():
     source, tape, reader = fixture([joint(None, candidates=[1, 2]), grip(True), joint(3), grip(False)])
-    with pytest.raises(ValueError, match="unknown"):
+    with pytest.raises(ValueError, match="unknown|ambiguous"):
         resolve(source, tape, reader)
     source, tape, reader = fixture([joint(None, candidates=[1, 2]), joint(1), grip(True), joint(3), grip(False)])
     result = SourceTargetResolver(source, tape, read_resource=reader).resolve_cycle(

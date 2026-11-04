@@ -349,7 +349,7 @@ def analyze_manipulation_cycles(source, *, allow_derived_goals=False, robot_mani
                 robot_alias=close.motion.robot, close_ordinal=close.ordinal, release_ordinal=event.ordinal,
                 place_motion_ordinal=last.ordinal if last else None,
                 open_position_m=binding.open_position_m, open_reference_source=binding.source_pointer,
-                release_position_m=value,
+                release_position_m=value, close_position_m=close.motion.joints[binding.joint],
                 attempt_ordinal=cycle["attempt_ordinal"],
                 object_entity_id="objects."+obj if obj else None,
                 grasp_source_pointer=close.source_pointer, grasp_node_id=close.node_id,

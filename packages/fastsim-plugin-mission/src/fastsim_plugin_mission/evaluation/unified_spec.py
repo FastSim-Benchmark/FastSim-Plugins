@@ -71,6 +71,14 @@ def compile_unified(
             close_ordinal=cycle["close_ordinal"], release_ordinal=cycle["release_ordinal"],
             place_motion_ordinal=cycle["place_motion_ordinal"], explicit_target=target,
         )
+        infer_receiver = getattr(read_goal, "infer_world_goal_receiver", None)
+        if not goals.get("goal_reference_entity_id") and callable(infer_receiver):
+            binding = infer_receiver(goals.get("goal_candidates", []),
+                                     {item["object_entity_id"] for item in analysis["cycles"]})
+            if binding is not None:
+                receiver_provenance = binding.pop("provenance")
+                goals["support_surface"] = binding
+                goals.setdefault("goal_provenance", {})["derived_support_binding"] = receiver_provenance
         provenance = goals.get("goal_provenance")
         if not isinstance(provenance, dict) or type(provenance.get("derived")) is not bool:
             raise ValueError("Every object goal must state its explicit/derived provenance")
@@ -78,7 +86,7 @@ def compile_unified(
         cycle["goal_provenance"] = goals["goal_provenance"]
         attempt = dict(
             joint=cycle["gripper_joint"], open_position_m=cycle["open_position_m"], tolerance_m=.005,
-            ordinal=cycle["attempt_ordinal"],
+            ordinal=cycle["attempt_ordinal"], close_position_m=cycle["close_position_m"],
         )
         common = dict(
             object_entity_id=cycle["object_entity_id"], robot_entity_id=cycle["robot_entity_id"],
@@ -161,6 +169,11 @@ def compile_unified(
     if not atoms:
         raise ValueError("No semantic task outcomes; provide explicit evaluation.atomic_tasks")
     raw = copy.deepcopy(source)
+    from .place_completion import default_rule
+    for atom in atoms:
+        if atom["kind"] == "place":
+            atom.setdefault("completion_rule", default_rule())
+            atom["stable_release_hold_s"] = atom["completion_rule"]["hold_s"]
     raw["evaluation"] = dict(atomic_tasks=atoms)
     spec = compile_spec(raw, sample_id=sample_id, duration_s=duration_s,
                         robot_manifests=robot_manifests, grasp_overrides=grasp_overrides,

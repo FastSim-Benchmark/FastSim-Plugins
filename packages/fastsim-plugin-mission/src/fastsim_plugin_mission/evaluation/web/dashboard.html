@@ -89,6 +89,8 @@ if(a.placement_policy==='root_distance_and_surface_gap/3'||surface){
 let text='物体目标位置误差 '+num(scaled(m.position?.value,100))+' cm / '+num(scaled(cfg.position_tolerance_m,100))+' cm；目标表面间隙 '+num(scaled(surface?.gap_m,1000),3)+' mm / '+num(scaled(surface?.threshold_m??cfg.surface_gap_tolerance_m??.005,1000),3)+' mm（几何贴近）';
 text+='；'+(surface?.validity!=='valid'?'承接面证据不足，暂不可判定':surface.passed?'已贴近指定承接面':'尚未贴近指定承接面');
 if(surface?.support_entity_id)text+='；承接对象 '+surface.support_entity_id;
+if(a.completion_rule){const c=m.release_stability||{};text+='；'+(c.released===true?'已松爪':'待松爪')+'；松爪后稳定 '+num(c.stable_s??0,2)+' / '+num(a.completion_rule.hold_s,2)+' s；物体相对承接面位移 '+num(scaled(c.object_stability_error_m,1000),2)+' / '+num(scaled(a.completion_rule.position_stability_tolerance_m,1000),2)+' mm';}
+
 return text+'；≤5cm 100分，≤8cm 80分，≤10cm 60分'+(a.goal_provenance?'；目标：'+(a.goal_derived?'运动学推导（derived）':'源YAML显式'):'');
 }
 const positionOnly=a.place_goal_criteria==='position_only'||cfg.position_only===true;const rootDistanceOnly=a.placement_policy==='root_distance_only/2';return (rootDistanceOnly?'物体根位置三维距离 ':'位置 ')+num(scaled(m.position?.value,100))+' cm / '+num(scaled(cfg.position_tolerance_m,100))+' cm；'+(rootDistanceOnly?'仅距离判定；≤5cm 100分，≤8cm 80分，≤10cm 60分':(positionOnly?'仅位置判定；':'角度 '+num(scaled(m.orientation?.value,180/Math.PI))+'° / '+num(scaled(cfg.angle_tolerance_rad,180/Math.PI))+'°；')+(m.released?.passed===true?'已松爪':'未确认松爪')+'；'+(a.stable_release_observed?'曾观测到稳定松爪':'待稳定松爪'))+(a.goal_provenance?'；目标：'+(a.goal_derived?'运动学推导（derived）':'源YAML显式'):'');

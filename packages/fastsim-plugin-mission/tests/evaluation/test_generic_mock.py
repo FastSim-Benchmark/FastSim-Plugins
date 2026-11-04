@@ -171,17 +171,17 @@ def test_later_grasp_is_independent_of_failed_earlier_attempt():
     spec = compile_spec(
         {"evaluation": {"atomic_tasks": atoms}},
         sample_id="s",
-        duration_s=2.6,
+        duration_s=3.2,
         grasp_overrides={"position_tolerance_m": 0.003},
     )
     joint = SimpleNamespace(authored_name="finger", joint_id="finger-id", position_unit="m")
     link = SimpleNamespace(entity_id="arm", authored_name="tool", link_id="tool-id")
     cat = SimpleNamespace(links=(link,), articulations=(SimpleNamespace(entity_id="arm", joints=(joint,)),))
     engine = AtomicEvaluator(spec, cat)
-    for t in np.arange(0, 2.601, 0.05):
+    for t in np.arange(0, 3.201, 0.05):
         t = round(float(t), 4)
-        closed = 0.1 <= t < 0.2 or 0.3 <= t < 0.4 or t >= 0.5
-        x = 0.01 if t >= 0.6 else 0
+        closed = 0.1 <= t < 0.4 or 0.7 <= t < 1.0 or t >= 1.3
+        x = 0.01 if t >= 1.4 else 0
         poses = (
             PoseFact("payload", None, "world", (x, 0, 0), (0, 0, 0, 1), (0, 0, 0)),
             PoseFact("arm", "tool-id", "world", (0, 0, 0), (0, 0, 0, 1), (0, 0, 0)),
@@ -196,7 +196,7 @@ def test_later_grasp_is_independent_of_failed_earlier_attempt():
                 (),
             )
         )
-    result = engine.report(dict(status="simulation_budget_exhausted", sim_duration_s=2.6))
+    result = engine.report(dict(status="simulation_budget_exhausted", sim_duration_s=3.2))
     assert result["actions"]["first"]["success"] is False
     assert result["actions"]["later"]["success"] is True
     assert result["total_score"] == 50
