@@ -258,16 +258,17 @@ def parse_document(raw, robot_manifests, *, place_overrides=None):
             atom.update(validate_atom(atom))
             continue
         if atom["kind"] == "place":
-            from .placement_policy import ROOT_DISTANCE_POLICY, LEGACY_ROOT_DISTANCE_POLICY, POSITION_ONLY_POLICY, requires_surface
+            from .placement_policy import ROOT_DISTANCE_POLICY, SETTLED_POSITION_POLICY, LEGACY_ROOT_DISTANCE_POLICY, POSITION_ONLY_POLICY, requires_surface
 
             for name, value in rules.items():
                 atom.setdefault(name, copy.deepcopy(value))
             if type(atom["position_only"]) is not bool:
                 raise ValueError("Placement position_only must be a boolean")
+            explicit_policy = "placement_policy" in atom
             atom.setdefault("placement_policy", ROOT_DISTANCE_POLICY if atom["position_only"] else "pose_and_release/1")
-            if atom["placement_policy"] not in {ROOT_DISTANCE_POLICY, LEGACY_ROOT_DISTANCE_POLICY, POSITION_ONLY_POLICY, "position_only/1", "pose_and_release/1"}:
+            if atom["placement_policy"] not in {ROOT_DISTANCE_POLICY, SETTLED_POSITION_POLICY, LEGACY_ROOT_DISTANCE_POLICY, POSITION_ONLY_POLICY, "position_only/1", "pose_and_release/1"}:
                 raise ValueError("Unsupported placement policy")
-            if atom["placement_policy"] in {ROOT_DISTANCE_POLICY, POSITION_ONLY_POLICY} and not atom["position_only"]:
+            if atom["placement_policy"] in {ROOT_DISTANCE_POLICY, SETTLED_POSITION_POLICY, POSITION_ONLY_POLICY} and not atom["position_only"]:
                 raise ValueError("Root-distance placement cannot require orientation")
             surface = atom.get("support_surface")
             if not requires_surface(atom):
@@ -298,6 +299,16 @@ def parse_document(raw, robot_manifests, *, place_overrides=None):
                 if surface.get("support_entity_id") == atom.get("object_entity_id"):
                     raise ValueError("A placed object cannot be its own support")
                 atom["support_surface"] = surface
+                # FK reconstructs the release waypoint, before gravity settles
+                # the object. Its height is not a resting object-root target.
+                if (not explicit_policy and atom["placement_policy"] == ROOT_DISTANCE_POLICY
+                        and (atom.get("goal_provenance") or {}).get("derived") is True
+                        and surface.get("support_entity_id")):
+                    atom["placement_policy"] = SETTLED_POSITION_POLICY
+            if (atom["placement_policy"] == SETTLED_POSITION_POLICY
+                    and ((atom.get("goal_provenance") or {}).get("derived") is not True
+                         or not (atom.get("support_surface") or {}).get("support_entity_id"))):
+                raise ValueError("Settled placement requires a derived release goal and bound support")
         if atom["kind"] == "navigation":
             if not atom.get("robot_entity_id"):
                 raise ValueError("Navigation atom requires a robot")

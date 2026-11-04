@@ -6,6 +6,7 @@ successful object name alone at evaluation time.
 """
 
 ROOT_DISTANCE_POLICY = "root_distance_and_surface_gap/3"
+SETTLED_POSITION_POLICY = "support_settled_position/4"
 LEGACY_ROOT_DISTANCE_POLICY = "root_distance_only/2"
 POSITION_ONLY_POLICY = "position_only/2"
 BINDING_POLICY = "same_source_attempt/1"
@@ -15,7 +16,7 @@ def distance_only(atom):
     # This selects the position-tier/source-cycle component. Surface admission
     # is a separate policy decision; historical policies retain that gate.
     return atom.get("kind") == "place" and atom.get("placement_policy") in {
-        ROOT_DISTANCE_POLICY, LEGACY_ROOT_DISTANCE_POLICY, POSITION_ONLY_POLICY,
+        ROOT_DISTANCE_POLICY, SETTLED_POSITION_POLICY, LEGACY_ROOT_DISTANCE_POLICY, POSITION_ONLY_POLICY,
     }
 
 

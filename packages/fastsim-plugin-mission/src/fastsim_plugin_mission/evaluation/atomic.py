@@ -9,7 +9,7 @@ from fastsim_plugin_mission.evaluation.grasp_motion import GraspMotionConfig, Gr
 from fastsim_plugin_mission.evaluation.stages import StageTracker
 
 from .completion_policy import any_flip_success, current_fruit_scoring, physical_completion
-from .placement_policy import compile_bindings, distance_only, requires_surface
+from .placement_policy import SETTLED_POSITION_POLICY, compile_bindings, distance_only, requires_surface
 from .time_budget import MAX_SIM_DURATION_S, evaluation_deadline_s
 
 
@@ -440,7 +440,9 @@ class AtomicEvaluator:
                     xyz, quat = (
                         min(
                             goals,
-                            key=lambda goal: math.dist(actual.xyz_m, goal[0]),
+                            key=lambda goal: math.dist(actual.xyz_m[:2], goal[0][:2])
+                            if atom.get("placement_policy") == SETTLED_POSITION_POLICY
+                            else math.dist(actual.xyz_m, goal[0]),
                         )
                         if actual
                         else goals[0]
@@ -464,6 +466,11 @@ class AtomicEvaluator:
                 if atom["kind"] == "place":
                     if requires_surface(atom):
                         state["surface_proximity"] = self._surface_proximity(state, snapshot)
+                    from .settled_place import measure
+
+                    state["values"], state["settled_goal_evidence"] = measure(
+                        atom, state["program"], snapshot, state["values"],
+                        state.get("surface_proximity", {}))
                 else:
                     for event in state["tracker"].update(snapshot):
                         self.events.append(dict(event, atomic_task_id=key))
@@ -705,11 +712,15 @@ class AtomicEvaluator:
                 goal_derived=atom["goal_provenance"]["derived"] if atom.get("goal_provenance") else None,
                 goal_xyz_m=atom["goal_xyz_m"], goal_quat_xyzw=atom["goal_quat_xyzw"],
                 distance_score_tiers_m=atom["place_tiers_m"],
-                place_goal_criteria=("object_root_distance_and_target_surface_proximity"
+                place_goal_criteria=("source_goal_horizontal_distance_and_fixed_support_gap"
+                                     if atom.get("placement_policy") == SETTLED_POSITION_POLICY else
+                                     "object_root_distance_and_target_surface_proximity"
                                      if surface_required else "position_only"),
                 placement_cycle_eligible=cycle_ready,
                 rule=dict(position_only=True, position_tolerance_m=atom["place_tiers_m"][-1][0]),
             )
+            if atom.get("placement_policy") == SETTLED_POSITION_POLICY:
+                detail["settled_goal_evidence"] = deepcopy(state.get("settled_goal_evidence"))
             if completion is not None:
                 detail.update(completion_rule=deepcopy(atom["completion_rule"]),
                     stable_release_observed=completion.get("passed") is True)
@@ -907,8 +918,12 @@ class AtomicEvaluator:
                    if self.current_state_scoring else "Controller failure or 300s simulation timeout "
                    "preserves earned scores and fails unfinished atoms")
                 + (" Placement first requires same-stamp geometric proximity to its source-bound support surface "
-                   "(default 5mm; not a measured contact force), then object-root distance tiers 5/8/10cm "
-                   "earn 100/80/60. Missing surface evidence remains unknown; orientation is not a gate. "
+                   "(default 5mm; not a measured contact force), then distance tiers 5/8/10cm earn 100/80/60. "
+                   "Explicit resting goals and historical policies use object-root 3D distance. "
+                   + ("Derived release goals with support_settled_position/4 use the Euclidean combination of "
+                      "horizontal root error and fixed source-bound support-patch gap, rather than release height. "
+                      if any(a.get('placement_policy') == SETTLED_POSITION_POLICY for a in self.spec['atoms']) else "")
+                   + "Missing surface evidence remains unknown; orientation is not a gate. "
                    + ("New placements require observed gripper release, continuous goal/surface admission and "
                       "support-relative positional stability for the declared hold interval before completion. "
                       if any(a.get("completion_rule") for a in self.spec["atoms"] if a["kind"] == "place")

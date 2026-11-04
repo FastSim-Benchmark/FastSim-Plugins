@@ -188,7 +188,8 @@ def export(run, scoring, output, *, cameras=None, physics_hz=60, fps=15, capture
                         gap = surface.get("gap_m")
                         shown = "未知" if gap is None else f"{gap * 1000:.3f} mm"
                         threshold = surface.get("threshold_m", .005)
-                        text = f"位置 {err}；表面间隙 {shown} / {threshold * 1000:g} mm（几何）"
+                        label = "落稳位置" if a.get("placement_policy") == "support_settled_position/4" else "位置"
+                        text = f"{label} {err}；表面间隙 {shown} / {threshold * 1000:g} mm（几何）"
                     elif a.get("placement_policy") == "root_distance_only/2":
                         tolerance = a.get("rule", {}).get("position_tolerance_m", 0.10)
                         text = f"物体根位置3D误差 {err} / {tolerance * 100:g} cm"
