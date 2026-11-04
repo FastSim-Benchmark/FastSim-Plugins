@@ -100,3 +100,30 @@ def test_absent_cup_identity_is_never_inferred_from_entity_names(tmp_path, monke
     source.write_text(yaml.safe_dump(document))
     with pytest.raises(ValueError, match="explicit object_entity_id"):
         batch_config.admit(dict(id="coffee", source_yaml=str(source), duration_s=60), cfg)
+
+
+def test_native_entry_compiles_real_cup_geometry_before_atomic_validation(tmp_path, monkeypatch):
+    from fastsim_plugin_mission.evaluation import native_prepare
+    source,cfg,_,_=setup_source(tmp_path,monkeypatch)
+    before=source.read_bytes();captured=[]
+    monkeypatch.setattr(native_prepare,'semantic_inputs',lambda *a,**k:({},None,[]))
+    def compile_spec(raw,**kwargs):
+        atoms=deepcopy(raw['evaluation']['semantic_tasks'])
+        for a in atoms:coffee.validate_atom(a)
+        captured.extend(atoms);return dict(atoms=atoms)
+    monkeypatch.setattr(native_prepare,'compile_spec',compile_spec)
+    output=tmp_path/'native.specification.json'
+    native_prepare.prepare_specification(source,cfg['project'],output,sample_id='coffee',source_uri='s3://test/coffee.yaml',duration_s=60)
+    assert captured[0]['cup_region']['provenance']['component_reference']=='object://test/vessel@1.0.0'
+    assert source.read_bytes()==before
+
+
+def test_slightly_tilted_source_cup_uses_closed_collision_section(tmp_path, monkeypatch):
+    import math
+    source,cfg,_,_=setup_source(tmp_path,monkeypatch)
+    raw=yaml.safe_load(source.read_text());raw['scenario']['scene']['objects']['cup']['pose']['quat_xyzw']=[math.sin(.05),0,0,math.cos(.05)]
+    source.write_text(yaml.safe_dump(raw))
+    region=coffee.compile_cup_region(raw,project=cfg['project'],source_path=source,cup_entity_id='objects.cup')
+    coffee.validate_cup_region(region)
+    assert region['section_below_rim_m']>.0025
+    assert region['provenance']['rim_section_search']=='highest_closed_gravity_aligned_collision_section'

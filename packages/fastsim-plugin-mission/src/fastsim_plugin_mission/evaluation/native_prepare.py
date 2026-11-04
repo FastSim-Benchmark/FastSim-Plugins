@@ -10,6 +10,25 @@ def prepare_specification(source, project, output, *, sample_id, source_uri, dur
                           asset_library=None, source_resource_base=None):
     source,output=Path(source),Path(output)
     raw=yaml.safe_load(source.read_text())
+    # Match the batch entry: coffee requires collision-derived cup evidence,
+    # not a hand-authored radius or an inference-time geometry substitute.
+    from .source_actions import semantic_settings
+    from .coffee import compile_cup_region
+    from copy import deepcopy
+    coffee_regions=[]
+    regions_by_cup={}
+    for atom in semantic_settings(raw).get('semantic_tasks',[]):
+        if not isinstance(atom,dict) or atom.get('kind')!='coffee' or 'cup_region' in atom:
+            continue
+        cup=atom.get('object_entity_id')
+        if not isinstance(cup,str) or not cup:
+            raise ValueError('Coffee requires an explicit object_entity_id before compiling its cup region')
+        if cup not in regions_by_cup:
+            regions_by_cup[cup]=compile_cup_region(raw,project=project,source_path=source,
+                cup_entity_id=cup,asset_library=Path(asset_library) if asset_library else None)
+        atom['cup_region']=deepcopy(regions_by_cup[cup])
+        coffee_regions.append(dict(atomic_id=atom.get('id'),object_entity_id=cup,
+            geometry_sha256=atom['cup_region']['geometry_sha256'],source='core_bound_source_collision_geometry'))
     robots,read_goal,receipts=semantic_inputs(raw,str(project),{},source_path=source,
         asset_library=Path(asset_library) if asset_library else None,
         source_resource_base=Path(source_resource_base) if source_resource_base else None)
@@ -21,6 +40,8 @@ def prepare_specification(source, project, output, *, sample_id, source_uri, dur
             asset_library=Path(asset_library) if asset_library else None)
     specification=compile_spec(raw,sample_id=sample_id,duration_s=duration_s,
         robot_manifests=robots,read_goal=read_goal,source_uri=source_uri,geometry_inputs=geometry)
+    if coffee_regions:
+        specification.setdefault('provenance',{})['compiled_coffee_regions']=coffee_regions
     output.parent.mkdir(parents=True,exist_ok=True)
     data=json.dumps(specification,ensure_ascii=False,indent=2).encode();output.write_bytes(data)
     output.with_name(output.name.replace('.specification.json','.semantic-receipts.json') if output.name.endswith('.specification.json') else output.stem+'.semantic-receipts.json').write_text(json.dumps(receipts,indent=2))

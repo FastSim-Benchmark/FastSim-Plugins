@@ -400,3 +400,23 @@ def test_native_component_initial_positions_override_planner_defaults():
     assert provenance["source_close_joint_positions"]["arm_slide"] == 1.0
     assert provenance["source_close_joint_positions"]["grip"] == 0.0
     assert provenance["initial_state_default_source"].startswith("native_component")
+
+
+def test_aliases_with_identical_fk_and_different_planning_limits_are_accepted():
+    source, tape, reader = fixture([joint(1), grip(True), joint(2), grip(False)])
+    source['plugins']['mission']['bindings']['right'] = 'r'
+    source['plugins']['mission']['config']['robots']['right'] = {'model':'asset://other/robot.yaml'}
+    changed = URDF.replace('<axis xyz="1 0 0"/>', '<axis xyz="1 0 0"/><limit lower="-1" upper="1" effort="10" velocity="2"/>')
+    def other(uri, *, base_uri=None):
+        if uri == 'asset://other/robot.yaml':
+            descriptor = yaml.safe_load(reader('asset://fixture/robot.yaml')['text'])
+            descriptor['urdf_sha256'] = hashlib.sha256(changed.encode()).hexdigest()
+            text = yaml.safe_dump(descriptor)
+        elif base_uri == 'asset://other/robot.yaml':text = changed
+        else:return reader(uri, base_uri=base_uri)
+        return dict(uri=uri,text=text,sha256=hashlib.sha256(text.encode()).hexdigest())
+    resolver = SourceTargetResolver(source,tape,read_resource=other)
+    left,right=resolver._model('left'),resolver._model('right')
+    assert left['provenance']['urdf_sha256'] != right['provenance']['urdf_sha256']
+    assert left['tree'].pose('ee',{'arm_slide':0.2}) == right['tree'].pose('ee',{'arm_slide':0.2})
+    assert 'Planning limits' in right['provenance']['alias_kinematic_equivalence']

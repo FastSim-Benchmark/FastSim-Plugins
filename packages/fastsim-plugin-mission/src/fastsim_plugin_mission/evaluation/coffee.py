@@ -144,7 +144,25 @@ def compile_cup_region(source, *, project, source_path, cup_entity_id, asset_lib
     rotation = _rotation(definition.get("pose", {}).get("quat_xyzw", [0., 0., 0., 1.]))
     points, triangles = points @ rotation.T, triangles @ rotation.T
     height, below = float(points[:, 2].max()), .0025
-    polygon, section = _section_polygon(triangles, height-below)
+    # A source cup may start slightly tilted. A horizontal section immediately
+    # below its highest rim vertex can still lie above the opposite rim, so it
+    # is open. Find the highest real closed cavity section at the existing grid
+    # resolution; never replace collision evidence with a guessed cylinder.
+    last_error = None
+    section_height = height-below
+    minimum = float(points[:, 2].min())+below
+    for depth in range(min(4096, max(1, int((section_height-minimum)/below)+1))):
+        selected_height = section_height-depth*below
+        try:
+            polygon, section = _section_polygon(triangles, selected_height)
+            below = height-selected_height
+            section['rim_section_search'] = 'highest_closed_gravity_aligned_collision_section'
+            section['rim_section_search_step_m'] = .0025
+            break
+        except ValueError as error:
+            last_error = error
+    else:
+        raise ValueError('Cup collision geometry has no closed supported interior section') from last_error
     layers = [dict(uri=_logical_path(layer.realPath, asset_library), sha256=sha256(layer.realPath))
               for layer in sorted(stage.GetUsedLayers(), key=lambda x: x.identifier) if layer.realPath]
     region = dict(

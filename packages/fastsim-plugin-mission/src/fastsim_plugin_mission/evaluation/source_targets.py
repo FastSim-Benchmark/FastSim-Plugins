@@ -288,11 +288,18 @@ class SourceTargetResolver:
         )
         existing = self.models.get(entity)
         if existing is not None and (
-            existing["provenance"]["urdf_sha256"] != resource["sha256"]
+            existing["tree"].root != tree.root
+            or existing["tree"].links != tree.links
+            or existing["tree"].joints != tree.joints
             or existing["initial"] != positions
             or existing["reference_link"] != result["reference_link"]
         ):
             raise ValueError("Aliases of one source robot disagree on kinematics or initial state")
+        if existing is not None and existing["provenance"]["urdf_sha256"] != resource["sha256"]:
+            result["provenance"]["alias_kinematic_equivalence"] = (
+                "Exact parsed root, links, joint topology, types, origins, axes and mimic rules; "
+                "identical initial state and reference link. Planning limits do not alter FK."
+            )
         self.models[entity] = result
         self.model_aliases[alias] = result
         return result
