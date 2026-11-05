@@ -12,13 +12,13 @@
 
 ## 2. 刚度、阻尼、摩擦和质量
 
-以下 K、D 来自运行当时 PhysX 原生关节张量；门体线性、角阻尼来自当时加载的 USD 的解析属性记录。数值为展示作适度小数格式化；0.1 和 0.01 的底层浮点值约为 0.10000000149 和 0.009999999776。
+以下 K、D 来自运行当时 PhysX 原生关节张量；门体线性、角阻尼优先使用当时加载的 USD 解析属性记录。冰箱 014、016 的空值另经历史运行版本与加载源码追溯，单独标注“默认追溯”，不是当时原生刚体阻尼的直接读回。数值为展示作适度小数格式化；0.1 和 0.01 的底层浮点值约为 0.10000000149 和 0.009999999776。
 
 | 属性组 | 物体 | 门铰链驱动刚度 K | 门铰链驱动阻尼 D | 门体线性阻尼 s⁻¹ | 门体角阻尼 s⁻¹ | 铰链摩擦系数 | 门体/把手质量 kg | 对应结论 |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| P01 | refrigerator014 | 0 | 0 | 未记录 | 未记录 | 0.1 | 0.01/0.01 | C01, C02, C03, C14, C20, C25 |
+| P01 | refrigerator014 | 0 | 0 | 0（默认追溯） | 0.05（默认追溯） | 0.1 | 0.01/0.01 | C01, C02, C03, C14, C20, C25 |
 | P02 | refrigerator015 | 0 | 0 | 15 | 25 | 0.1 | 0.01/0.01 | C04, C15, C19, C21, C26, C27 |
-| P03 | refrigerator016 | 0 | 0 | 未记录 | 未记录 | 0.1 | 0.01/0.01 | C05, C06, C07, C16, C22 |
+| P03 | refrigerator016 | 0 | 0 | 0（默认追溯） | 0.05（默认追溯） | 0.1 | 0.01/0.01 | C05, C06, C07, C16, C22 |
 | P04 | storagefurniture068 | 0 | 0 | 25 | 15 | 0 | 0.01/0.01 | C08 |
 | P05 | storagefurniture009 | 0 | 0 | 25 | 25 | 0 | 0.01/0.01 | C09, C10, C11 |
 | P06 | microwave024 | 0 | 0 | 35 | 35 | 0.1 | 0.01/0.01 | C12 |
@@ -29,13 +29,25 @@
 关键解释：
 
 - **目标门铰链的驱动 K=0、D=0，不等于整扇门完全没有阻尼或摩擦。** `drive:angular:physics:damping` 与 `physxRigidBody:angularDamping` 是不同字段，不能混填。
-- 冰箱 014、016 的门体没有应用 `PhysxRigidBodyAPI`，当时记录的 `resolved_linear_damping`、`resolved_angular_damping` 为 null。表中写“未记录”，不能擅自填成 0、0.05 或其他默认值。这些运行没有保存门体阻尼的原生张量读回，因此不能断言该处的实际后端默认值。
+- 冰箱 014、016 的门体没有应用 `PhysxRigidBodyAPI`，原记录中的 `resolved_linear_damping`、`resolved_angular_damping` 因而为 null。现根据下述证据补为**线性阻尼 0 s⁻¹、角阻尼 0.05 s⁻¹（代码追溯的后端默认值）**。没有改写原始 null，也没有将其冒充当时的原生刚体阻尼读回。
 - **柜子 009 必须分两组**：R26/R27/R28 支撑 0.4/0.6/0.8 m 加速结论的运行，铰链摩擦有效读回为 0；R29 的相关运行读回为 0.1。不能用 R29 的 0.1 改写早期结论所对应的属性。
 - 高柜 068 仅采用 R22 的 0.6 m、外凸约 40 mm 把手修复后的同资产对比，此处铰链摩擦有效读回为 0；不混入 R29 的失败配置。
 - 早期部分 USD 虽写有 `physxJoint:jointFriction=0.1`，目标关节缺少生效的 `PhysxJointAPI` 时，原生读回仍为 0。**数值写在 USD 里与实际生效不是同一回事**。本表优先使用当次原生读回，不把关节摩擦系数当成把手表面静/动摩擦系数。
 - 门体和把手各约 0.01 kg 是这些仿真资产的实际读回；它不是整台冰箱/柜子的质量，也不是现实物体的质量标定。门框、其余门、抽屉、支撑台等另有质量。不能把这些速度收益直接解释为真实冰箱的同等收益。
 
 本文中的“刚度”指关节驱动刚度，不是材料杨氏模量或接触柔顺刚度；没有对资产做材料刚度辨识。
+
+### 2.1 冰箱 014、016 的空值如何补全
+
+本次只做离线核验，没有重新启动物理仿真。不是根据其他冰箱的参数推算，而是追溯以下链路：
+
+1. **逐运行检查原文件。** 涉及上述两种冰箱的 24 条运行覆盖 R14、R15、R16、R18、R29；每条资产 SHA-256 和物理记录 SHA-256 均重新核对。目标门体都没有显式线性/角阻尼、没有应用 `PhysxRigidBodyAPI`，加载后的属性快照仍是 null。对应运行及日志哈希列在第 6 节。
+2. **确认实际加载版本。** 由每次 `*-simulation.log` 指向的原 Kit 日志逐一确认，24 条运行均启动了 `omni.physx-110.1.13`。未用当前任意新版引擎的默认值替代历史版本。
+3. **读取本地同版本 schema。** `omni.usd.schema.physx-110.1.13+110.1.2.lx64.r.cp312.u7f4/plugins/PhysxSchema/resources/schema.usda` 第 527、538 行分别定义线性阻尼 `0.0`、角阻尼 `0.05`。文件 SHA-256：`eaef57fc794f6114d3641c00bbc3f3141abc9f8bfe8480d61d4bafc4a33a1904`。
+4. **检查无 API 时的加载分支。** NVIDIA 官方 `release/110.1` 源码固定到提交 `517a0073715120e114ee055b63b26c95e00d9039`：[PhysicsBody.cpp，第 328–334 行及 380–427 行](https://github.com/NVIDIA-Omniverse/PhysX/blob/517a0073715120e114ee055b63b26c95e00d9039/omni/ovruntime/source/omni.physx/plugins/usdLoad/PhysicsBody.cpp#L328)。`parseRigidBody()` 先调用 `setToDefault()`，把线性/角阻尼设为 `0.0f/0.05f`；只有 `PhysxRigidBodyAPI` 有效时才读取该 API 的属性进行覆盖。因此缺少 API 时也有引擎默认值，不能把 USD 的 null 理解成物理参数不存在。所查源文件 SHA-256：`5ad9e88bc610b0ff77ac677adad7006c5155fe0fecd9af4a9456f63c0298e4be`。
+5. **核对实验加载和记录代码。** 冻结的 `round14_official_hull/baseline/UniRoboSim-isaaclab/src/unirobosim_isaaclab/native.py` 第 593–609 行通过 `_usd_file_cfg()` 传入路径、缩放和接触传感器选项，没有在该入口覆写门体阻尼。R14 的 `capture_hull.py` 第 18–21 行与 R29 的 `asset_harness/capture_hull.py` 第 19–22 行只是读取 USD API 属性，未读取原生刚体阻尼。这解释了原表为什么出现“未记录”。前期对话中的“未调整阻尼”只作为辅助线索，数值依据是上述日志、资产和源码。
+
+**证据等级：代码重建的默认配置。** 对应发布分支的公开源码和本地同版本 schema 一致，但未对已安装二进制与该源码提交做逐字节构建一致性验证，也没有历史原生刚体阻尼读回。因此这里补全的是有来源的默认配置，不能称为逐帧实测阻尼。复现时应保留当次资产及运行环境；不要为了让属性非空而擅自给原实验 USD 添加 API 或重新写入参数。
 
 ## 3. 每条结论对应哪份物理属性
 
@@ -90,7 +102,7 @@ C27 只列原视频中的两个成功时间，不新增正式提速结论。R18 
 
 除 016 外，这些目标关节有 angular Drive API；部分资产显式写入 K/D=0，部分使用该 API 的 0 默认值，最终以原生读回 0 为准。016 的目标关节未应用 angular Drive API，但原生 K/D 同样为 0。已应用 angular Drive 的 `maxForce` 未显式设置，解析为无限制；该字段不代表本次对门施加了无限扭矩。不能把原生驱动 K=0 理解为关闭刚体碰撞、关节约束或机器人夹持控制。
 
-字段与单位：OpenUSD 的角驱动目标使用“度”，角驱动刚度、阻尼也含度单位；PhysX 原生角关节参数与 USD 字面值不应未经换算直接互填。本次目标关节 K/D 均为 0，零值不受该换算影响。门体线性/角阻尼是每秒衰减系数（s⁻¹），不是铰链 PD 阻尼。[OpenUSD Drive API](https://openusd.org/dev/api/class_usd_physics_drive_a_p_i.html)、[NVIDIA PhysxRigidBodyAPI](https://nvidia-omniverse.github.io/PhysX/ovphysx/latest/population/PhysxRigidBodyAPI.html)。这些网页只用于解释字段含义；所有实验数值来自本地冻结记录，不使用网页默认值补齐缺失数据。
+字段与单位：OpenUSD 的角驱动目标使用“度”，角驱动刚度、阻尼也含度单位；PhysX 原生角关节参数与 USD 字面值不应未经换算直接互填。本次目标关节 K/D 均为 0，零值不受该换算影响。门体线性/角阻尼是每秒衰减系数（s⁻¹），不是铰链 PD 阻尼。[OpenUSD Drive API](https://openusd.org/dev/api/class_usd_physics_drive_a_p_i.html)、[NVIDIA PhysxRigidBodyAPI](https://nvidia-omniverse.github.io/PhysX/ovphysx/latest/population/PhysxRigidBodyAPI.html)。这两页只用于解释字段含义；014、016 的补充值使用第 2.1 节列出的历史运行版本、同版本本地 schema 与固定提交源码，不直接照抄最新版网页默认值。
 
 物体 USD 中没有检出显式的材料静摩擦、动摩擦、恢复系数或 compliant-contact 刚度/阻尼设置；此次原生快照也没有保存接触材料参数。因此本文不为它们填入臆测值，也不把上表的铰链摩擦 0.1 当作接触材料摩擦。原生 PhysX 的额外 `get_dof_friction_properties` 三元组另有字段语义，不能替代本表的 `get_dof_friction_coefficients`。
 
@@ -132,9 +144,9 @@ C27 只列原视频中的两个成功时间，不新增正式提速结论。R18 
 
 ## 6. 证据来源与核验范围
 
-读取的是每次运行已有的 `native-physics-properties.json`：目标关节 K/D 来自 `get_dof_stiffnesses`、`get_dof_dampings`，摩擦来自 `get_dof_friction_coefficients`，质量/惯量来自 `get_masses`、`get_inertias`。门体阻尼来自该文件 `prims[].properties.resolved_linear_damping` 与 `resolved_angular_damping`。USD 的 Drive、Joint API 和限位由当次资产原文件补充核验，资产 SHA-256 与实验索引一致。
+读取的是每次运行已有的 `native-physics-properties.json`：目标关节 K/D 来自 `get_dof_stiffnesses`、`get_dof_dampings`，摩擦来自 `get_dof_friction_coefficients`，质量/惯量来自 `get_masses`、`get_inertias`。门体阻尼优先来自该文件 `prims[].properties.resolved_linear_damping` 与 `resolved_angular_damping`；014、016 的 null 保留在原记录中，报告另标注第 2.1 节的默认值追溯结果。USD 的 Drive、Joint API 和限位由当次资产原文件补充核验，资产 SHA-256 与实验索引一致。
 
-此快照是当时加载后的属性记录，不是逐帧参数变化曲线。原生记录路径规则为实验项目下 `optimization/<轮次目录>/runs/<运行名>/native-physics-properties.json`；这些原始物理快照留在实验项目中，下面提供其哈希用于追溯。本次 Git 提交只新增本说明和 README 入口，不更改任何运行代码。
+此快照是当时加载后的属性记录，不是逐帧参数变化曲线。原生记录路径规则为实验项目下 `optimization/<轮次目录>/runs/<运行名>/native-physics-properties.json`；这些原始物理快照留在实验项目中，下面提供其哈希用于追溯。默认值追溯的逐运行日志摘录、版本与哈希另存于本地 `optimization/lead_calibration_delivery_20261105/damping-provenance/default-damping-provenance.json`。本次补全只更新本说明，不更改任何运行代码或资产。
 
 <details>
 <summary>展开每条结论对应的运行名与物理记录 SHA-256</summary>
@@ -142,17 +154,23 @@ C27 只列原视频中的两个成功时间，不新增正式提速结论。R18 
 ### C01 · refrigerator014 / 0.400000 m
 
 - 0.03 原基线：`r14-official-f014-r040-official-friction-l0300-01`；物理记录 SHA-256：`3301c6822dcfc116459573adfd0b67a1a163b7e9d4084ff91583d5500da711fc`。
+  - 默认值追溯：当次 Kit 日志 `/tmp/unirobosim-kit-flv2vxxz.log` 确认 `omni.physx-110.1.13` 已启动；日志 SHA-256：`0615bed7417fa9c4e10379f5294002de0df048a3b3d355906c87fefaf81d1ba8`。
 - 新参数：`r15-upper-f014-r040-official-friction-l0550-01`；物理记录 SHA-256：`3301c6822dcfc116459573adfd0b67a1a163b7e9d4084ff91583d5500da711fc`。
+  - 默认值追溯：当次 Kit 日志 `/tmp/unirobosim-kit-y3czac58.log` 确认 `omni.physx-110.1.13` 已启动；日志 SHA-256：`a6dcbe68bfbb8037a5ee911ff87132b3b4ce2a0217509cc0f4bd724488306da5`。
 
 ### C02 · refrigerator014 / 0.600000 m
 
 - 0.03 原基线：`r14-official-f014-r060-official-friction-l0300-01`；物理记录 SHA-256：`4ec4480ea98e625bdd3db30d8d651f235d5e6c47c99345818db55d4e3e5aef7f`。
+  - 默认值追溯：当次 Kit 日志 `/tmp/unirobosim-kit-7g7ffuhk.log` 确认 `omni.physx-110.1.13` 已启动；日志 SHA-256：`267710fabcd00105c45c0dac7d3f7cb6a087128ea46e156b16d63cdcb615a058`。
 - 新参数：`fridge014-r060-lead045-once`；物理记录 SHA-256：`4ec4480ea98e625bdd3db30d8d651f235d5e6c47c99345818db55d4e3e5aef7f`。
+  - 默认值追溯：当次 Kit 日志 `/tmp/unirobosim-kit-jqqgd6dm.log` 确认 `omni.physx-110.1.13` 已启动；日志 SHA-256：`01232fe050841114e65526c8b8bbfd405fa3610f05c2cf591a343e8f0f248072`。
 
 ### C03 · refrigerator014 / 0.800000 m
 
 - 0.03 原基线：`r14-official-f014-r080-official-friction-l0300-01`；物理记录 SHA-256：`ad220e69e9677f869a676dbba7c953fd0f2afa4a6110ab9a97286bfc9bf90fb3`。
+  - 默认值追溯：当次 Kit 日志 `/tmp/unirobosim-kit-60a9g24o.log` 确认 `omni.physx-110.1.13` 已启动；日志 SHA-256：`2dabab03db5858b3fb993e59a30fccd6807d63f7ae209297ed64b3510c644792`。
 - 新参数：`r18-f014-r080-l0425-once`；物理记录 SHA-256：`ad220e69e9677f869a676dbba7c953fd0f2afa4a6110ab9a97286bfc9bf90fb3`。
+  - 默认值追溯：当次 Kit 日志 `/tmp/unirobosim-kit-oqj4xc13.log` 确认 `omni.physx-110.1.13` 已启动；日志 SHA-256：`d2c870a165291f1eb7579afeefab79812df122853b9bfaae6f1f6fa39b079c91`。
 
 ### C04 · refrigerator015 / 0.400000 m
 
@@ -162,19 +180,27 @@ C27 只列原视频中的两个成功时间，不新增正式提速结论。R18 
 ### C05 · refrigerator016 / 0.400000 m
 
 - 0.03 原基线：`r14-official-f016-r040-official-friction-l0300-01`；物理记录 SHA-256：`0283727b27302b9b6095fb4e3e3fbd4fcb40d0b455c40aa9aabd94bf199921d5`。
+  - 默认值追溯：当次 Kit 日志 `/tmp/unirobosim-kit-c6mw2qqd.log` 确认 `omni.physx-110.1.13` 已启动；日志 SHA-256：`e1db3ef6d9325e2743421042d13b6806c72bbe38865f5ae0b7098213fc3cf757`。
 - 新参数：`r15-upper-f016-r040-official-friction-l0550-01`；物理记录 SHA-256：`0283727b27302b9b6095fb4e3e3fbd4fcb40d0b455c40aa9aabd94bf199921d5`。
+  - 默认值追溯：当次 Kit 日志 `/tmp/unirobosim-kit-2vtnor6o.log` 确认 `omni.physx-110.1.13` 已启动；日志 SHA-256：`e537a24e21227005d5a65e3e025e2856fafe0ff27e77bfb2266941201a975c97`。
 - 新参数：`r15-upper-f016-r040-official-friction-l0550-02`；物理记录 SHA-256：`0283727b27302b9b6095fb4e3e3fbd4fcb40d0b455c40aa9aabd94bf199921d5`。
+  - 默认值追溯：当次 Kit 日志 `/tmp/unirobosim-kit-scvr2xqx.log` 确认 `omni.physx-110.1.13` 已启动；日志 SHA-256：`d6a4cb2cbcc4f7d9fbf5fcd1f0aa706a5ceb81a84c7dcf71162e6054fa092b72`。
 
 ### C06 · refrigerator016 / 0.600000 m
 
 - 0.03 原基线：`r14-official-f016-r060-official-friction-l0300-01`；物理记录 SHA-256：`6a1091ef082f1b24cc3aa4c1f058f33facce0cd1c08f8aa21648c9a4328e0ebf`。
+  - 默认值追溯：当次 Kit 日志 `/tmp/unirobosim-kit-cejd13l3.log` 确认 `omni.physx-110.1.13` 已启动；日志 SHA-256：`6a5110835154707611de86dd4f697da00a12579ca6395a6272a35010b896de8d`。
 - 新参数：`r18-f016-r060-l0450-once`；物理记录 SHA-256：`6a1091ef082f1b24cc3aa4c1f058f33facce0cd1c08f8aa21648c9a4328e0ebf`。
+  - 默认值追溯：当次 Kit 日志 `/tmp/unirobosim-kit-m1ucb_uw.log` 确认 `omni.physx-110.1.13` 已启动；日志 SHA-256：`e8db1415396fa2993bfad62bc6158df1776bc4dccc32cc967a848e854c1ddbb0`。
 
 ### C07 · refrigerator016 / 0.800000 m
 
 - 0.03 原基线：`r14-official-f016-r080-official-friction-l0300-01`；物理记录 SHA-256：`fd155937a12f9090daf9c50a82b512e34c000c29a4606c5f518412404229b6b1`。
+  - 默认值追溯：当次 Kit 日志 `/tmp/unirobosim-kit-x6pftaog.log` 确认 `omni.physx-110.1.13` 已启动；日志 SHA-256：`d98e51194036895822a8c76c171d2cb3df99757425c4a298f7017dd1d8993f0c`。
 - 新参数：`r15-upper-f016-r080-official-friction-l0425-01`；物理记录 SHA-256：`fd155937a12f9090daf9c50a82b512e34c000c29a4606c5f518412404229b6b1`。
+  - 默认值追溯：当次 Kit 日志 `/tmp/unirobosim-kit-z4t1d45i.log` 确认 `omni.physx-110.1.13` 已启动；日志 SHA-256：`bac39cda0f09509bc33cfb5106891953bf25a2e0450fbd462b384263067537e0`。
 - 新参数：`r15-upper-f016-r080-official-friction-l0425-02`；物理记录 SHA-256：`fd155937a12f9090daf9c50a82b512e34c000c29a4606c5f518412404229b6b1`。
+  - 默认值追溯：当次 Kit 日志 `/tmp/unirobosim-kit-dqjnmb3v.log` 确认 `omni.physx-110.1.13` 已启动；日志 SHA-256：`614fae735e3229bbb211f376a4a84662622cd91b9dff5aaa1740fbb530efb58c`。
 
 ### C08 · storagefurniture068 / 0.600000 m
 
@@ -209,7 +235,9 @@ C27 只列原视频中的两个成功时间，不新增正式提速结论。R18 
 ### C14 · refrigerator014 / 0.510534 m
 
 - 0.03 原基线：`r29-refrigerator014-native-v2-baseline`；物理记录 SHA-256：`686d3d65052fe38784cc745394f9406eac31cadf7b0be1f242efd4894a96ef4f`。
+  - 默认值追溯：当次 Kit 日志 `/tmp/unirobosim-kit-rptbqeqo.log` 确认 `omni.physx-110.1.13` 已启动；日志 SHA-256：`ed109db26d2d1669bf72c747293904f9ffffcc766dcbaa2a08dfb0dfef96b29d`。
 - 新参数：`r29-refrigerator014-native-v2-interpolation`；物理记录 SHA-256：`686d3d65052fe38784cc745394f9406eac31cadf7b0be1f242efd4894a96ef4f`。
+  - 默认值追溯：当次 Kit 日志 `/tmp/unirobosim-kit-twrf_x2s.log` 确认 `omni.physx-110.1.13` 已启动；日志 SHA-256：`d5687f10c77bad737a41b19cbbb5c395d25d7681b4fda1e1aab5abc586e71ba3`。
 
 ### C15 · refrigerator015 / 0.370778 m
 
@@ -219,7 +247,9 @@ C27 只列原视频中的两个成功时间，不新增正式提速结论。R18 
 ### C16 · refrigerator016 / 0.398237 m
 
 - 0.03 原基线：`r29-refrigerator016-native-v1-baseline`；物理记录 SHA-256：`f87874c5ce02a036b699572263101035bdcc4a1b74f655a16c161556f193fc6b`。
+  - 默认值追溯：当次 Kit 日志 `/tmp/unirobosim-kit-5edrln1w.log` 确认 `omni.physx-110.1.13` 已启动；日志 SHA-256：`295b3dcb2b02d2ded0e7ff1fc4354360e5123b2d3c4401d8273d8dacf58f3335`。
 - 新参数：`r29-refrigerator016-native-v1-interpolation`；物理记录 SHA-256：`f87874c5ce02a036b699572263101035bdcc4a1b74f655a16c161556f193fc6b`。
+  - 默认值追溯：当次 Kit 日志 `/tmp/unirobosim-kit-p4pgzkce.log` 确认 `omni.physx-110.1.13` 已启动；日志 SHA-256：`1e47b37b2f443912450e561fcfce9ce9a3c83f8c626b4fb5e2cafd1bc1da787a`。
 
 ### C17 · storagefurniture009 / 0.370222 m
 
@@ -239,7 +269,9 @@ C27 只列原视频中的两个成功时间，不新增正式提速结论。R18 
 ### C20 · refrigerator014 / 0.400000 m
 
 - 0.03 原基线：`r29-refrigerator014-r040-v1-baseline`；物理记录 SHA-256：`a5522d4a4d73f259c6986016ee51a3c114f39c0bf745c960e853061d7f8480fa`。
+  - 默认值追溯：当次 Kit 日志 `/tmp/unirobosim-kit-f_4e2set.log` 确认 `omni.physx-110.1.13` 已启动；日志 SHA-256：`59ee7830895d20db94946d38179834763726695386a9ca87342f69fced656e0f`。
 - 新参数：`r29-refrigerator014-r040-v1-interpolation`；物理记录 SHA-256：`a5522d4a4d73f259c6986016ee51a3c114f39c0bf745c960e853061d7f8480fa`。
+  - 默认值追溯：当次 Kit 日志 `/tmp/unirobosim-kit-knxz77m5.log` 确认 `omni.physx-110.1.13` 已启动；日志 SHA-256：`5774ab67ac7114c5357a13d298d2d3a5a537d16eca4df3d52587cd9f9328956a`。
 
 ### C21 · refrigerator015 / 0.400000 m
 
@@ -249,7 +281,9 @@ C27 只列原视频中的两个成功时间，不新增正式提速结论。R18 
 ### C22 · refrigerator016 / 0.400000 m
 
 - 0.03 原基线：`r29-refrigerator016-r040-v1-baseline`；物理记录 SHA-256：`62bc6dda2e349a0fdc84e9c66630ebfa16435023dac7332f2db958cf3fb12d26`。
+  - 默认值追溯：当次 Kit 日志 `/tmp/unirobosim-kit-_eci2f8f.log` 确认 `omni.physx-110.1.13` 已启动；日志 SHA-256：`53206b3f8a9e68666c0060063dc1e6cd624595f4432c49fffb18085c980bef2d`。
 - 新参数：`r29-refrigerator016-r040-v1-interpolation`；物理记录 SHA-256：`62bc6dda2e349a0fdc84e9c66630ebfa16435023dac7332f2db958cf3fb12d26`。
+  - 默认值追溯：当次 Kit 日志 `/tmp/unirobosim-kit-3p1h8d5g.log` 确认 `omni.physx-110.1.13` 已启动；日志 SHA-256：`24fa0702344a0614aff8ec70096a2873f5004857f81ed3cb32c41e2cb63a24a9`。
 
 ### C23 · storagefurniture009 / 0.400000 m
 
@@ -264,7 +298,9 @@ C27 只列原视频中的两个成功时间，不新增正式提速结论。R18 
 ### C25 · refrigerator014 / 0.500000 m
 
 - 0.03 原基线：`r29-refrigerator014-r050-v1-baseline`；物理记录 SHA-256：`93d1ebece8080ca84628a1a948df699a28f391ef92e499b4768243a6b8cff8fb`。
+  - 默认值追溯：当次 Kit 日志 `/tmp/unirobosim-kit-w087hqc0.log` 确认 `omni.physx-110.1.13` 已启动；日志 SHA-256：`feddef6b2b8caa9c3306fd1c949f00f0e6e304fabe28100eb1f40555264a6b2e`。
 - 新参数：`r29-refrigerator014-r050-v1-interpolation`；物理记录 SHA-256：`93d1ebece8080ca84628a1a948df699a28f391ef92e499b4768243a6b8cff8fb`。
+  - 默认值追溯：当次 Kit 日志 `/tmp/unirobosim-kit-vg91047z.log` 确认 `omni.physx-110.1.13` 已启动；日志 SHA-256：`7e96c19a2bece989b590336c229bbcaf42ba6ef583cb1582c4589d2f48897504`。
 
 ### C26 · refrigerator015 / 0.500000 m
 
