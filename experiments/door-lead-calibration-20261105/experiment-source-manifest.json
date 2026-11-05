@@ -1,0 +1,1276 @@
+{
+  "experiment_frozen_date": "2026-11-05",
+  "base_repository": "https://github.com/FastSim-Benchmark/FastSim-Plugins.git",
+  "base_commit": "722d02802e0e746e375dcc1fe31ecbf8ee0662fe",
+  "controller_relative_path": "fastsim_plugin_mission/task/motions/door_execution.py",
+  "original_controller_sha256": "194d6288af33fde1faf318b4dcb96ef396e52a1456fb6e1c13f8f50a0ce09142",
+  "mission_source_files_per_tree": 416,
+  "audited_source_trees": 23,
+  "covered_runs": 107,
+  "unique_source_variants": 20,
+  "controller_change_scope": "Only the single-grasp lookahead numeric literal; every other frozen mission source file is identical to base commit. Variants are copied verbatim from executed experiment source trees.",
+  "dependency_revisions": {
+    "FastSim": {
+      "repository": "https://github.com/FastSim-Benchmark/FastSim.git",
+      "commit": "8e0f05d955b4fc580cb2f881cc20570694fe4aba"
+    },
+    "FastSim-Plugins": {
+      "repository": "https://github.com/FastSim-Benchmark/FastSim-Plugins.git",
+      "commit": "722d02802e0e746e375dcc1fe31ecbf8ee0662fe"
+    },
+    "FastSim-WholeBodyQP": {
+      "repository": "https://github.com/FastSim-Benchmark/FastSim-WholeBodyQP.git",
+      "commit": "50b6b23b5f76a2fc4959ffe7981c390f7d604a27"
+    },
+    "FastSim-Demo": {
+      "repository": "https://github.com/FastSim-Benchmark/FastSim-Demo.git",
+      "commit": "84ae5a79cd588d594f5cec7f1ca4db0f9529142d"
+    },
+    "UniRoboSim": {
+      "repository": "https://github.com/GitHofee/UniRoboSim.git",
+      "commit": "ad816b410ce3dabdf8c4585712436bf77f00defd"
+    },
+    "UniRoboSim-isaaclab": {
+      "repository": "https://github.com/GitHofee/UniRoboSim-isaaclab.git",
+      "commit": "6e8ddd88714deaa5935d17d9e9be14cc070b48bd"
+    },
+    "curobo": {
+      "repository": "https://github.com/FastSim-Benchmark/curobo.git",
+      "commit": "fce4ca1f937737fef9047f8489f90aec08d82716"
+    }
+  },
+  "variants": [
+    {
+      "id": "lead-0.025-482dbcd12c",
+      "nominal_lead_rad": 0.025,
+      "sha256": "482dbcd12cb95d5a66cea5b9565a90d7a3fa5a06127e8727b961b2e5cd69b5c4",
+      "source_file": "variants/lead-0.025-482dbcd12c/fastsim_plugin_mission/task/motions/door_execution.py",
+      "run_names": [
+        "r14-official-f014-r100-official-friction-l0250-01",
+        "r14-official-f014-r100-official-friction-l0250-02",
+        "r14-official-f015-r100-official-friction-l0250-01",
+        "r14-official-f015-r100-official-friction-l0250-02",
+        "r14-official-f016-r100-official-friction-l0250-01",
+        "r14-official-f016-r100-official-friction-l0250-02",
+        "r20-microwave024-r100-l0250-once",
+        "r20-storagefurniture068-r100-l0250-once",
+        "r21-microwave024-r100-l0250-retest"
+      ]
+    },
+    {
+      "id": "lead-0.035-2b80ca63d4",
+      "nominal_lead_rad": 0.035,
+      "sha256": "2b80ca63d4a71a240878e0b43e5db7222d340db1ec53161fb4b840a5ab678a84",
+      "source_file": "variants/lead-0.035-2b80ca63d4/fastsim_plugin_mission/task/motions/door_execution.py",
+      "run_names": [
+        "r21-microwave024-r080-l0350-once",
+        "r21-storagefurniture068-r080-l0350-once",
+        "r23-c068-r080-handle40-l0350-once"
+      ]
+    },
+    {
+      "id": "lead-0.0375-7adf69f4f0",
+      "nominal_lead_rad": 0.0375,
+      "sha256": "7adf69f4f0e66f0cfcd711ddd1be0f41408e07152be36374e2e785fc8bdc53ed",
+      "source_file": "variants/lead-0.0375-7adf69f4f0/fastsim_plugin_mission/task/motions/door_execution.py",
+      "run_names": [
+        "r14-official-f014-r080-official-friction-l0375-01",
+        "r14-official-f014-r080-official-friction-l0375-02",
+        "r14-official-f015-r080-official-friction-l0375-01",
+        "r14-official-f015-r080-official-friction-l0375-02",
+        "r14-official-f016-r080-official-friction-l0375-01",
+        "r14-official-f016-r080-official-friction-l0375-02",
+        "r20-f015-r080-l0375-camera60-once",
+        "r20-microwave024-r080-l0375-once",
+        "r20-storagefurniture068-r080-l0375-once"
+      ]
+    },
+    {
+      "id": "lead-0.03-194d6288af",
+      "nominal_lead_rad": 0.03,
+      "sha256": "194d6288af33fde1faf318b4dcb96ef396e52a1456fb6e1c13f8f50a0ce09142",
+      "source_file": "variants/lead-0.03-194d6288af/fastsim_plugin_mission/task/motions/door_execution.py",
+      "run_names": [
+        "r14-official-f014-r040-official-friction-l0300-01",
+        "r14-official-f014-r060-official-friction-l0300-01",
+        "r14-official-f014-r080-official-friction-l0300-01",
+        "r14-official-f014-r100-official-friction-l0300-01",
+        "r14-official-f015-r040-official-friction-l0300-01",
+        "r14-official-f015-r060-official-friction-l0300-01",
+        "r14-official-f015-r080-official-friction-l0300-01",
+        "r14-official-f015-r100-official-friction-l0300-01",
+        "r14-official-f016-r040-official-friction-l0300-01",
+        "r14-official-f016-r060-official-friction-l0300-01",
+        "r14-official-f016-r080-official-friction-l0300-01",
+        "r14-official-f016-r100-official-friction-l0300-01",
+        "r22-c068-r060-handle40-g0-l0300",
+        "r22-c068-r060-original-grasp-l0300",
+        "r28-c009-r040-baseline-l0300-once",
+        "r28-c009-r060-baseline-l0300-once",
+        "r28-c009-r080-baseline-l0300-once",
+        "r28-c009-r100-baseline-l0300-once"
+      ]
+    },
+    {
+      "id": "lead-0.04-087e805aae",
+      "nominal_lead_rad": 0.04,
+      "sha256": "087e805aae0d3b8953578489f90b77fac1860b438b386ab18db3e803303fa33a",
+      "source_file": "variants/lead-0.04-087e805aae/fastsim_plugin_mission/task/motions/door_execution.py",
+      "run_names": [
+        "r21-storagefurniture068-r060-l0400-once",
+        "r22-c068-r060-handle40-g0-l0400"
+      ]
+    },
+    {
+      "id": "lead-0.0425-22985c1cf2",
+      "nominal_lead_rad": 0.0425,
+      "sha256": "22985c1cf201c313b1f2a356fce8bd5ff156b9b5ef0f195358df9321c2515068",
+      "source_file": "variants/lead-0.0425-22985c1cf2/fastsim_plugin_mission/task/motions/door_execution.py",
+      "run_names": [
+        "r15-upper-f016-r080-official-friction-l0425-01",
+        "r15-upper-f016-r080-official-friction-l0425-02",
+        "r18-f014-r080-l0425-once",
+        "r18-f015-r080-l0425-once"
+      ]
+    },
+    {
+      "id": "lead-0.045-2f8677b702",
+      "nominal_lead_rad": 0.045,
+      "sha256": "2f8677b7026d1ef39e16e90ed694b7981b458ad587ff5760300d098e53218bab",
+      "source_file": "variants/lead-0.045-2f8677b702/fastsim_plugin_mission/task/motions/door_execution.py",
+      "run_names": [
+        "fridge014-r060-lead045-once",
+        "r18-f015-r060-l0450-once",
+        "r18-f016-r060-l0450-once",
+        "r20-microwave024-r060-l0450-once",
+        "r20-storagefurniture068-r060-l0450-once",
+        "r22-c068-r060-handle40-g0-l0450"
+      ]
+    },
+    {
+      "id": "lead-0.0525-0384b78c05",
+      "nominal_lead_rad": 0.0525,
+      "sha256": "0384b78c05c3dd7ffec6358f0ad16d869207c5d6bcc49111fd32836cc4eab845",
+      "source_file": "variants/lead-0.0525-0384b78c05/fastsim_plugin_mission/task/motions/door_execution.py",
+      "run_names": [
+        "r21-storagefurniture068-r040-l0525-once",
+        "r23-c068-r040-handle40-l0525-once",
+        "r27-c009-r040-raised-deep-l0525-once",
+        "r29-microwave024-r040-v1-interpolation",
+        "r29-refrigerator014-r040-v1-interpolation",
+        "r29-refrigerator015-historical091-v1-interpolation",
+        "r29-refrigerator015-native-v1-interpolation",
+        "r29-refrigerator015-r040-v1-interpolation",
+        "r29-refrigerator016-native-v1-interpolation",
+        "r29-refrigerator016-r040-v1-interpolation",
+        "r29-storagefurniture009-native-v1-interpolation",
+        "r29-storagefurniture009-r040-v1-interpolation",
+        "r29-storagefurniture022-native-v1-interpolation"
+      ]
+    },
+    {
+      "id": "lead-0.055-6c300b91da",
+      "nominal_lead_rad": 0.055,
+      "sha256": "6c300b91da216cdc5f1687489e7bcd3aea72dffbd1554f6c75e1de22e6c87753",
+      "source_file": "variants/lead-0.055-6c300b91da/fastsim_plugin_mission/task/motions/door_execution.py",
+      "run_names": [
+        "r15-upper-f014-r040-official-friction-l0550-01",
+        "r15-upper-f016-r040-official-friction-l0550-01",
+        "r15-upper-f016-r040-official-friction-l0550-02",
+        "r18-f015-r040-l0550-once",
+        "r20-microwave024-r040-l0550-once",
+        "r20-storagefurniture068-r040-l0550-once"
+      ]
+    },
+    {
+      "id": "lead-0.0225-f866be7209",
+      "nominal_lead_rad": 0.0225,
+      "sha256": "f866be720911baf40720a028fbb75c1ab721183f592107490923237d428cb6ad",
+      "source_file": "variants/lead-0.0225-f866be7209/fastsim_plugin_mission/task/motions/door_execution.py",
+      "run_names": [
+        "r21-storagefurniture068-r100-l0225-once",
+        "r23-c068-r100-handle40-l0225-once"
+      ]
+    },
+    {
+      "id": "lead-0.0225-0242b60c46",
+      "nominal_lead_rad": 0.0225,
+      "sha256": "0242b60c463b932d40f957b6b9980b4260bdb3521742b360b0f4b6ebc7226d84",
+      "source_file": "variants/lead-0.0225-0242b60c46/fastsim_plugin_mission/task/motions/door_execution.py",
+      "run_names": [
+        "r26-c009-r100-pose-repair-l0225-once"
+      ]
+    },
+    {
+      "id": "lead-0.035-303411f03d",
+      "nominal_lead_rad": 0.035,
+      "sha256": "303411f03d5128148d1ed7af8df5e5bc3cbb27fd9b5d0ba94e82c5f8b0f6056a",
+      "source_file": "variants/lead-0.035-303411f03d/fastsim_plugin_mission/task/motions/door_execution.py",
+      "run_names": [
+        "r26-c009-r080-pose-repair-l0350-once"
+      ]
+    },
+    {
+      "id": "lead-0.04-351fff65c2",
+      "nominal_lead_rad": 0.04,
+      "sha256": "351fff65c2818d7dc45d0d0d5b15c5a111b948519219968746c435a1f6e0001c",
+      "source_file": "variants/lead-0.04-351fff65c2/fastsim_plugin_mission/task/motions/door_execution.py",
+      "run_names": [
+        "r27-c009-r060-raised-deep-l0400-once"
+      ]
+    },
+    {
+      "id": "lead-0.0455916239613-92fd403938",
+      "nominal_lead_rad": 0.04559162396128529,
+      "sha256": "92fd403938274842dd17ee4206fa24cdf72beae9d285712f87a85469ac3da346",
+      "source_file": "variants/lead-0.0455916239613-92fd403938/fastsim_plugin_mission/task/motions/door_execution.py",
+      "run_names": [
+        "r29-refrigerator014-native-v1-interpolation",
+        "r29-refrigerator014-native-v2-interpolation"
+      ]
+    },
+    {
+      "id": "lead-0.0515581642084-96a9f41976",
+      "nominal_lead_rad": 0.05155816420836326,
+      "sha256": "96a9f4197672afee75274c6cac99801ad802c04f6a07f2e3fa4b4b9806046ec4",
+      "source_file": "variants/lead-0.0515581642084-96a9f41976/fastsim_plugin_mission/task/motions/door_execution.py",
+      "run_names": [
+        "r29-storagefurniture068-native-v2-interpolation"
+      ]
+    },
+    {
+      "id": "lead-0.0468812537443-57302c62a5",
+      "nominal_lead_rad": 0.04688125374431028,
+      "sha256": "57302c62a5e3f113753e46ebfba41d0590db091eb7794bb61e386710dd0267e0",
+      "source_file": "variants/lead-0.0468812537443-57302c62a5/fastsim_plugin_mission/task/motions/door_execution.py",
+      "run_names": [
+        "r29-microwave025-native-v1-interpolation"
+      ]
+    },
+    {
+      "id": "lead-0.0438603995978-4c39dc87d7",
+      "nominal_lead_rad": 0.043860399597783414,
+      "sha256": "4c39dc87d7f9c8cefdf68882d2e9ea8ca7509948d233e979ee96e6526758ae4f",
+      "source_file": "variants/lead-0.0438603995978-4c39dc87d7/fastsim_plugin_mission/task/motions/door_execution.py",
+      "run_names": [
+        "r29-storagefurniture073-native-v2-interpolation"
+      ]
+    },
+    {
+      "id": "lead-0.03-dd18f05aa1",
+      "nominal_lead_rad": 0.03,
+      "sha256": "dd18f05aa197f437e1eb063cb6c5ca1b5972a7a9803e891f78d5cefd99935df6",
+      "source_file": "variants/lead-0.03-dd18f05aa1/fastsim_plugin_mission/task/motions/door_execution.py",
+      "run_names": [
+        "r29-microwave024-native-v1-baseline",
+        "r29-microwave024-r040-v1-baseline",
+        "r29-microwave024-r050-v1-baseline",
+        "r29-microwave025-native-v1-baseline",
+        "r29-microwave025-r050-v1-baseline",
+        "r29-refrigerator014-native-v1-baseline",
+        "r29-refrigerator014-native-v2-baseline",
+        "r29-refrigerator014-r040-v1-baseline",
+        "r29-refrigerator014-r050-v1-baseline",
+        "r29-refrigerator015-historical091-v1-baseline",
+        "r29-refrigerator015-native-v1-baseline",
+        "r29-refrigerator015-r040-v1-baseline",
+        "r29-refrigerator015-r050-v1-baseline",
+        "r29-refrigerator016-native-v1-baseline",
+        "r29-refrigerator016-r040-v1-baseline",
+        "r29-refrigerator016-r050-v1-baseline",
+        "r29-storagefurniture009-native-v1-baseline",
+        "r29-storagefurniture009-r040-v1-baseline",
+        "r29-storagefurniture022-native-v1-baseline",
+        "r29-storagefurniture068-native-v2-baseline",
+        "r29-storagefurniture073-native-v2-baseline"
+      ]
+    },
+    {
+      "id": "lead-0.04625-8d7d2328ec",
+      "nominal_lead_rad": 0.04625,
+      "sha256": "8d7d2328ecc85caf5826e762024270828688a7e3676d1019bc95078879e6485e",
+      "source_file": "variants/lead-0.04625-8d7d2328ec/fastsim_plugin_mission/task/motions/door_execution.py",
+      "run_names": [
+        "r29-microwave024-r050-v1-interpolation",
+        "r29-microwave025-r050-v1-interpolation",
+        "r29-refrigerator014-r050-v1-interpolation",
+        "r29-refrigerator015-r050-v1-interpolation",
+        "r29-refrigerator016-r050-v1-interpolation"
+      ]
+    },
+    {
+      "id": "lead-0.0474557216877-40c255a280",
+      "nominal_lead_rad": 0.047455721687683486,
+      "sha256": "40c255a2800ed4091dc66368fee56cc0758e4ac77ffd3f93870cf4db6e9e6879",
+      "source_file": "variants/lead-0.0474557216877-40c255a280/fastsim_plugin_mission/task/motions/door_execution.py",
+      "run_names": [
+        "r29-microwave024-native-v1-interpolation"
+      ]
+    }
+  ],
+  "runs": [
+    {
+      "run": "fridge014-r060-lead045-once",
+      "round": "round16_new_door_assets",
+      "radius_m": 0.6,
+      "nominal_lead_rad": 0.045,
+      "source_variant": "lead-0.045-2f8677b702",
+      "source_file_sha256": "2f8677b7026d1ef39e16e90ed694b7981b458ad587ff5760300d098e53218bab",
+      "asset_sha256": "4d6d8caa865bb61ce300ae87d8535ceecb8c175685cb65375d25fe731738c0b1"
+    },
+    {
+      "run": "r14-official-f014-r040-official-friction-l0300-01",
+      "round": "round14_official_hull",
+      "radius_m": 0.4,
+      "nominal_lead_rad": 0.03,
+      "source_variant": "lead-0.03-194d6288af",
+      "source_file_sha256": "194d6288af33fde1faf318b4dcb96ef396e52a1456fb6e1c13f8f50a0ce09142",
+      "asset_sha256": "bf72056484d0a679eece8312cd0648047a6a78e446dd1aa71f344c34162db09c"
+    },
+    {
+      "run": "r14-official-f014-r060-official-friction-l0300-01",
+      "round": "round14_official_hull",
+      "radius_m": 0.6,
+      "nominal_lead_rad": 0.03,
+      "source_variant": "lead-0.03-194d6288af",
+      "source_file_sha256": "194d6288af33fde1faf318b4dcb96ef396e52a1456fb6e1c13f8f50a0ce09142",
+      "asset_sha256": "4d6d8caa865bb61ce300ae87d8535ceecb8c175685cb65375d25fe731738c0b1"
+    },
+    {
+      "run": "r14-official-f014-r080-official-friction-l0300-01",
+      "round": "round14_official_hull",
+      "radius_m": 0.8,
+      "nominal_lead_rad": 0.03,
+      "source_variant": "lead-0.03-194d6288af",
+      "source_file_sha256": "194d6288af33fde1faf318b4dcb96ef396e52a1456fb6e1c13f8f50a0ce09142",
+      "asset_sha256": "266b224e08723c8d8c1d189fa9235cef00bfb12bbf12e47d015c4ef6d8130ed8"
+    },
+    {
+      "run": "r14-official-f014-r080-official-friction-l0375-01",
+      "round": "round14_official_hull",
+      "radius_m": 0.8,
+      "nominal_lead_rad": 0.0375,
+      "source_variant": "lead-0.0375-7adf69f4f0",
+      "source_file_sha256": "7adf69f4f0e66f0cfcd711ddd1be0f41408e07152be36374e2e785fc8bdc53ed",
+      "asset_sha256": "266b224e08723c8d8c1d189fa9235cef00bfb12bbf12e47d015c4ef6d8130ed8"
+    },
+    {
+      "run": "r14-official-f014-r080-official-friction-l0375-02",
+      "round": "round14_official_hull",
+      "radius_m": 0.8,
+      "nominal_lead_rad": 0.0375,
+      "source_variant": "lead-0.0375-7adf69f4f0",
+      "source_file_sha256": "7adf69f4f0e66f0cfcd711ddd1be0f41408e07152be36374e2e785fc8bdc53ed",
+      "asset_sha256": "266b224e08723c8d8c1d189fa9235cef00bfb12bbf12e47d015c4ef6d8130ed8"
+    },
+    {
+      "run": "r14-official-f014-r100-official-friction-l0250-01",
+      "round": "round14_official_hull",
+      "radius_m": 1.0,
+      "nominal_lead_rad": 0.025,
+      "source_variant": "lead-0.025-482dbcd12c",
+      "source_file_sha256": "482dbcd12cb95d5a66cea5b9565a90d7a3fa5a06127e8727b961b2e5cd69b5c4",
+      "asset_sha256": "0f51aa72184c4058c7f25d8cbfae00681f68501665e2513da25b33b5be4443d2"
+    },
+    {
+      "run": "r14-official-f014-r100-official-friction-l0250-02",
+      "round": "round14_official_hull",
+      "radius_m": 1.0,
+      "nominal_lead_rad": 0.025,
+      "source_variant": "lead-0.025-482dbcd12c",
+      "source_file_sha256": "482dbcd12cb95d5a66cea5b9565a90d7a3fa5a06127e8727b961b2e5cd69b5c4",
+      "asset_sha256": "0f51aa72184c4058c7f25d8cbfae00681f68501665e2513da25b33b5be4443d2"
+    },
+    {
+      "run": "r14-official-f014-r100-official-friction-l0300-01",
+      "round": "round14_official_hull",
+      "radius_m": 1.0,
+      "nominal_lead_rad": 0.03,
+      "source_variant": "lead-0.03-194d6288af",
+      "source_file_sha256": "194d6288af33fde1faf318b4dcb96ef396e52a1456fb6e1c13f8f50a0ce09142",
+      "asset_sha256": "0f51aa72184c4058c7f25d8cbfae00681f68501665e2513da25b33b5be4443d2"
+    },
+    {
+      "run": "r14-official-f015-r040-official-friction-l0300-01",
+      "round": "round14_official_hull",
+      "radius_m": 0.4,
+      "nominal_lead_rad": 0.03,
+      "source_variant": "lead-0.03-194d6288af",
+      "source_file_sha256": "194d6288af33fde1faf318b4dcb96ef396e52a1456fb6e1c13f8f50a0ce09142",
+      "asset_sha256": "0ce99d5d518b7feaec80c62839afd9a04e0452a49ed3183a4f03dfd09a7b9f85"
+    },
+    {
+      "run": "r14-official-f015-r060-official-friction-l0300-01",
+      "round": "round14_official_hull",
+      "radius_m": 0.6,
+      "nominal_lead_rad": 0.03,
+      "source_variant": "lead-0.03-194d6288af",
+      "source_file_sha256": "194d6288af33fde1faf318b4dcb96ef396e52a1456fb6e1c13f8f50a0ce09142",
+      "asset_sha256": "eaddb63a9884eeedb38fccae4687f1f6360164e318f362c298cebbe121f8ae95"
+    },
+    {
+      "run": "r14-official-f015-r080-official-friction-l0300-01",
+      "round": "round14_official_hull",
+      "radius_m": 0.8,
+      "nominal_lead_rad": 0.03,
+      "source_variant": "lead-0.03-194d6288af",
+      "source_file_sha256": "194d6288af33fde1faf318b4dcb96ef396e52a1456fb6e1c13f8f50a0ce09142",
+      "asset_sha256": "02390ef48843cb7339e6ee65df700dd5da46993dbea1fcee324c124d1820e11b"
+    },
+    {
+      "run": "r14-official-f015-r080-official-friction-l0375-01",
+      "round": "round14_official_hull",
+      "radius_m": 0.8,
+      "nominal_lead_rad": 0.0375,
+      "source_variant": "lead-0.0375-7adf69f4f0",
+      "source_file_sha256": "7adf69f4f0e66f0cfcd711ddd1be0f41408e07152be36374e2e785fc8bdc53ed",
+      "asset_sha256": "02390ef48843cb7339e6ee65df700dd5da46993dbea1fcee324c124d1820e11b"
+    },
+    {
+      "run": "r14-official-f015-r080-official-friction-l0375-02",
+      "round": "round14_official_hull",
+      "radius_m": 0.8,
+      "nominal_lead_rad": 0.0375,
+      "source_variant": "lead-0.0375-7adf69f4f0",
+      "source_file_sha256": "7adf69f4f0e66f0cfcd711ddd1be0f41408e07152be36374e2e785fc8bdc53ed",
+      "asset_sha256": "02390ef48843cb7339e6ee65df700dd5da46993dbea1fcee324c124d1820e11b"
+    },
+    {
+      "run": "r14-official-f015-r100-official-friction-l0250-01",
+      "round": "round14_official_hull",
+      "radius_m": 1.0,
+      "nominal_lead_rad": 0.025,
+      "source_variant": "lead-0.025-482dbcd12c",
+      "source_file_sha256": "482dbcd12cb95d5a66cea5b9565a90d7a3fa5a06127e8727b961b2e5cd69b5c4",
+      "asset_sha256": "37b3a5861ce3fd556ce244809bdb3881033a3840b8c1f6efa8874a8b8c132314"
+    },
+    {
+      "run": "r14-official-f015-r100-official-friction-l0250-02",
+      "round": "round14_official_hull",
+      "radius_m": 1.0,
+      "nominal_lead_rad": 0.025,
+      "source_variant": "lead-0.025-482dbcd12c",
+      "source_file_sha256": "482dbcd12cb95d5a66cea5b9565a90d7a3fa5a06127e8727b961b2e5cd69b5c4",
+      "asset_sha256": "37b3a5861ce3fd556ce244809bdb3881033a3840b8c1f6efa8874a8b8c132314"
+    },
+    {
+      "run": "r14-official-f015-r100-official-friction-l0300-01",
+      "round": "round14_official_hull",
+      "radius_m": 1.0,
+      "nominal_lead_rad": 0.03,
+      "source_variant": "lead-0.03-194d6288af",
+      "source_file_sha256": "194d6288af33fde1faf318b4dcb96ef396e52a1456fb6e1c13f8f50a0ce09142",
+      "asset_sha256": "37b3a5861ce3fd556ce244809bdb3881033a3840b8c1f6efa8874a8b8c132314"
+    },
+    {
+      "run": "r14-official-f016-r040-official-friction-l0300-01",
+      "round": "round14_official_hull",
+      "radius_m": 0.4,
+      "nominal_lead_rad": 0.03,
+      "source_variant": "lead-0.03-194d6288af",
+      "source_file_sha256": "194d6288af33fde1faf318b4dcb96ef396e52a1456fb6e1c13f8f50a0ce09142",
+      "asset_sha256": "2e11c78e1a48088961c06dd39f0f94236913c9adc6cbecfc6fd56db0b365c2f8"
+    },
+    {
+      "run": "r14-official-f016-r060-official-friction-l0300-01",
+      "round": "round14_official_hull",
+      "radius_m": 0.6,
+      "nominal_lead_rad": 0.03,
+      "source_variant": "lead-0.03-194d6288af",
+      "source_file_sha256": "194d6288af33fde1faf318b4dcb96ef396e52a1456fb6e1c13f8f50a0ce09142",
+      "asset_sha256": "dc2dd29dcd94dd294072aed2fe2508c0265b26309b3cddfb51e8973f2513b5f1"
+    },
+    {
+      "run": "r14-official-f016-r080-official-friction-l0300-01",
+      "round": "round14_official_hull",
+      "radius_m": 0.8,
+      "nominal_lead_rad": 0.03,
+      "source_variant": "lead-0.03-194d6288af",
+      "source_file_sha256": "194d6288af33fde1faf318b4dcb96ef396e52a1456fb6e1c13f8f50a0ce09142",
+      "asset_sha256": "39004833970384f686dffad1a059e61f08a4d155b1ed9b4b35830e29766fb68e"
+    },
+    {
+      "run": "r14-official-f016-r080-official-friction-l0375-01",
+      "round": "round14_official_hull",
+      "radius_m": 0.8,
+      "nominal_lead_rad": 0.0375,
+      "source_variant": "lead-0.0375-7adf69f4f0",
+      "source_file_sha256": "7adf69f4f0e66f0cfcd711ddd1be0f41408e07152be36374e2e785fc8bdc53ed",
+      "asset_sha256": "39004833970384f686dffad1a059e61f08a4d155b1ed9b4b35830e29766fb68e"
+    },
+    {
+      "run": "r14-official-f016-r080-official-friction-l0375-02",
+      "round": "round14_official_hull",
+      "radius_m": 0.8,
+      "nominal_lead_rad": 0.0375,
+      "source_variant": "lead-0.0375-7adf69f4f0",
+      "source_file_sha256": "7adf69f4f0e66f0cfcd711ddd1be0f41408e07152be36374e2e785fc8bdc53ed",
+      "asset_sha256": "39004833970384f686dffad1a059e61f08a4d155b1ed9b4b35830e29766fb68e"
+    },
+    {
+      "run": "r14-official-f016-r100-official-friction-l0250-01",
+      "round": "round14_official_hull",
+      "radius_m": 1.0,
+      "nominal_lead_rad": 0.025,
+      "source_variant": "lead-0.025-482dbcd12c",
+      "source_file_sha256": "482dbcd12cb95d5a66cea5b9565a90d7a3fa5a06127e8727b961b2e5cd69b5c4",
+      "asset_sha256": "94deab1d44deb4167da622197d44d1b21661933435b7688717ce74035e272301"
+    },
+    {
+      "run": "r14-official-f016-r100-official-friction-l0250-02",
+      "round": "round14_official_hull",
+      "radius_m": 1.0,
+      "nominal_lead_rad": 0.025,
+      "source_variant": "lead-0.025-482dbcd12c",
+      "source_file_sha256": "482dbcd12cb95d5a66cea5b9565a90d7a3fa5a06127e8727b961b2e5cd69b5c4",
+      "asset_sha256": "94deab1d44deb4167da622197d44d1b21661933435b7688717ce74035e272301"
+    },
+    {
+      "run": "r14-official-f016-r100-official-friction-l0300-01",
+      "round": "round14_official_hull",
+      "radius_m": 1.0,
+      "nominal_lead_rad": 0.03,
+      "source_variant": "lead-0.03-194d6288af",
+      "source_file_sha256": "194d6288af33fde1faf318b4dcb96ef396e52a1456fb6e1c13f8f50a0ce09142",
+      "asset_sha256": "94deab1d44deb4167da622197d44d1b21661933435b7688717ce74035e272301"
+    },
+    {
+      "run": "r15-upper-f014-r040-official-friction-l0550-01",
+      "round": "round15_hull_upper_limit",
+      "radius_m": 0.4,
+      "nominal_lead_rad": 0.055,
+      "source_variant": "lead-0.055-6c300b91da",
+      "source_file_sha256": "6c300b91da216cdc5f1687489e7bcd3aea72dffbd1554f6c75e1de22e6c87753",
+      "asset_sha256": "bf72056484d0a679eece8312cd0648047a6a78e446dd1aa71f344c34162db09c"
+    },
+    {
+      "run": "r15-upper-f016-r040-official-friction-l0550-01",
+      "round": "round15_hull_upper_limit",
+      "radius_m": 0.4,
+      "nominal_lead_rad": 0.055,
+      "source_variant": "lead-0.055-6c300b91da",
+      "source_file_sha256": "6c300b91da216cdc5f1687489e7bcd3aea72dffbd1554f6c75e1de22e6c87753",
+      "asset_sha256": "2e11c78e1a48088961c06dd39f0f94236913c9adc6cbecfc6fd56db0b365c2f8"
+    },
+    {
+      "run": "r15-upper-f016-r040-official-friction-l0550-02",
+      "round": "round15_hull_upper_limit",
+      "radius_m": 0.4,
+      "nominal_lead_rad": 0.055,
+      "source_variant": "lead-0.055-6c300b91da",
+      "source_file_sha256": "6c300b91da216cdc5f1687489e7bcd3aea72dffbd1554f6c75e1de22e6c87753",
+      "asset_sha256": "2e11c78e1a48088961c06dd39f0f94236913c9adc6cbecfc6fd56db0b365c2f8"
+    },
+    {
+      "run": "r15-upper-f016-r080-official-friction-l0425-01",
+      "round": "round15_hull_upper_limit",
+      "radius_m": 0.8,
+      "nominal_lead_rad": 0.0425,
+      "source_variant": "lead-0.0425-22985c1cf2",
+      "source_file_sha256": "22985c1cf201c313b1f2a356fce8bd5ff156b9b5ef0f195358df9321c2515068",
+      "asset_sha256": "39004833970384f686dffad1a059e61f08a4d155b1ed9b4b35830e29766fb68e"
+    },
+    {
+      "run": "r15-upper-f016-r080-official-friction-l0425-02",
+      "round": "round15_hull_upper_limit",
+      "radius_m": 0.8,
+      "nominal_lead_rad": 0.0425,
+      "source_variant": "lead-0.0425-22985c1cf2",
+      "source_file_sha256": "22985c1cf201c313b1f2a356fce8bd5ff156b9b5ef0f195358df9321c2515068",
+      "asset_sha256": "39004833970384f686dffad1a059e61f08a4d155b1ed9b4b35830e29766fb68e"
+    },
+    {
+      "run": "r18-f014-r080-l0425-once",
+      "round": "round18_fridge_table_comparison",
+      "radius_m": 0.8,
+      "nominal_lead_rad": 0.0425,
+      "source_variant": "lead-0.0425-22985c1cf2",
+      "source_file_sha256": "22985c1cf201c313b1f2a356fce8bd5ff156b9b5ef0f195358df9321c2515068",
+      "asset_sha256": "266b224e08723c8d8c1d189fa9235cef00bfb12bbf12e47d015c4ef6d8130ed8"
+    },
+    {
+      "run": "r18-f015-r040-l0550-once",
+      "round": "round18_fridge_table_comparison",
+      "radius_m": 0.4,
+      "nominal_lead_rad": 0.055,
+      "source_variant": "lead-0.055-6c300b91da",
+      "source_file_sha256": "6c300b91da216cdc5f1687489e7bcd3aea72dffbd1554f6c75e1de22e6c87753",
+      "asset_sha256": "0ce99d5d518b7feaec80c62839afd9a04e0452a49ed3183a4f03dfd09a7b9f85"
+    },
+    {
+      "run": "r18-f015-r060-l0450-once",
+      "round": "round18_fridge_table_comparison",
+      "radius_m": 0.6,
+      "nominal_lead_rad": 0.045,
+      "source_variant": "lead-0.045-2f8677b702",
+      "source_file_sha256": "2f8677b7026d1ef39e16e90ed694b7981b458ad587ff5760300d098e53218bab",
+      "asset_sha256": "eaddb63a9884eeedb38fccae4687f1f6360164e318f362c298cebbe121f8ae95"
+    },
+    {
+      "run": "r18-f015-r080-l0425-once",
+      "round": "round18_fridge_table_comparison",
+      "radius_m": 0.8,
+      "nominal_lead_rad": 0.0425,
+      "source_variant": "lead-0.0425-22985c1cf2",
+      "source_file_sha256": "22985c1cf201c313b1f2a356fce8bd5ff156b9b5ef0f195358df9321c2515068",
+      "asset_sha256": "02390ef48843cb7339e6ee65df700dd5da46993dbea1fcee324c124d1820e11b"
+    },
+    {
+      "run": "r18-f016-r060-l0450-once",
+      "round": "round18_fridge_table_comparison",
+      "radius_m": 0.6,
+      "nominal_lead_rad": 0.045,
+      "source_variant": "lead-0.045-2f8677b702",
+      "source_file_sha256": "2f8677b7026d1ef39e16e90ed694b7981b458ad587ff5760300d098e53218bab",
+      "asset_sha256": "dc2dd29dcd94dd294072aed2fe2508c0265b26309b3cddfb51e8973f2513b5f1"
+    },
+    {
+      "run": "r20-f015-r080-l0375-camera60-once",
+      "round": "round20_revised_table_validation",
+      "radius_m": 0.8,
+      "nominal_lead_rad": 0.0375,
+      "source_variant": "lead-0.0375-7adf69f4f0",
+      "source_file_sha256": "7adf69f4f0e66f0cfcd711ddd1be0f41408e07152be36374e2e785fc8bdc53ed",
+      "asset_sha256": "02390ef48843cb7339e6ee65df700dd5da46993dbea1fcee324c124d1820e11b"
+    },
+    {
+      "run": "r20-microwave024-r040-l0550-once",
+      "round": "round20_revised_table_validation",
+      "radius_m": 0.4,
+      "nominal_lead_rad": 0.055,
+      "source_variant": "lead-0.055-6c300b91da",
+      "source_file_sha256": "6c300b91da216cdc5f1687489e7bcd3aea72dffbd1554f6c75e1de22e6c87753",
+      "asset_sha256": "2a9447c24905164ca5c7f0838a158bae842abcd00d2ba70453fb701ee79e482c"
+    },
+    {
+      "run": "r20-microwave024-r060-l0450-once",
+      "round": "round20_revised_table_validation",
+      "radius_m": 0.6,
+      "nominal_lead_rad": 0.045,
+      "source_variant": "lead-0.045-2f8677b702",
+      "source_file_sha256": "2f8677b7026d1ef39e16e90ed694b7981b458ad587ff5760300d098e53218bab",
+      "asset_sha256": "502c0d3fde0679444e503e502428edd0aa15120336a27f3fdc2c327aef069d9a"
+    },
+    {
+      "run": "r20-microwave024-r080-l0375-once",
+      "round": "round20_revised_table_validation",
+      "radius_m": 0.8,
+      "nominal_lead_rad": 0.0375,
+      "source_variant": "lead-0.0375-7adf69f4f0",
+      "source_file_sha256": "7adf69f4f0e66f0cfcd711ddd1be0f41408e07152be36374e2e785fc8bdc53ed",
+      "asset_sha256": "baece6b3e74d25faabe6ed45d99eb48877d42c190ae3ab91912f288e35d6984e"
+    },
+    {
+      "run": "r20-microwave024-r100-l0250-once",
+      "round": "round20_revised_table_validation",
+      "radius_m": 1.0,
+      "nominal_lead_rad": 0.025,
+      "source_variant": "lead-0.025-482dbcd12c",
+      "source_file_sha256": "482dbcd12cb95d5a66cea5b9565a90d7a3fa5a06127e8727b961b2e5cd69b5c4",
+      "asset_sha256": "c4cc7473461c163a9f13c2618c350abe1c7a5ccde1af9fec402ca0609509a818"
+    },
+    {
+      "run": "r20-storagefurniture068-r040-l0550-once",
+      "round": "round20_revised_table_validation",
+      "radius_m": 0.4,
+      "nominal_lead_rad": 0.055,
+      "source_variant": "lead-0.055-6c300b91da",
+      "source_file_sha256": "6c300b91da216cdc5f1687489e7bcd3aea72dffbd1554f6c75e1de22e6c87753",
+      "asset_sha256": "7966eb7b1342eebc293367816b53d1a20f7aaa0d290394e902017318cca37c2a"
+    },
+    {
+      "run": "r20-storagefurniture068-r060-l0450-once",
+      "round": "round20_revised_table_validation",
+      "radius_m": 0.6,
+      "nominal_lead_rad": 0.045,
+      "source_variant": "lead-0.045-2f8677b702",
+      "source_file_sha256": "2f8677b7026d1ef39e16e90ed694b7981b458ad587ff5760300d098e53218bab",
+      "asset_sha256": "107c0d437811558cbb3393246432581a776118996640bf298c1445116523b26f"
+    },
+    {
+      "run": "r20-storagefurniture068-r080-l0375-once",
+      "round": "round20_revised_table_validation",
+      "radius_m": 0.8,
+      "nominal_lead_rad": 0.0375,
+      "source_variant": "lead-0.0375-7adf69f4f0",
+      "source_file_sha256": "7adf69f4f0e66f0cfcd711ddd1be0f41408e07152be36374e2e785fc8bdc53ed",
+      "asset_sha256": "1eedde95067e37255fb379ec6a14f3f4fbd52a899c58a53b394e802ca99fc9ba"
+    },
+    {
+      "run": "r20-storagefurniture068-r100-l0250-once",
+      "round": "round20_revised_table_validation",
+      "radius_m": 1.0,
+      "nominal_lead_rad": 0.025,
+      "source_variant": "lead-0.025-482dbcd12c",
+      "source_file_sha256": "482dbcd12cb95d5a66cea5b9565a90d7a3fa5a06127e8727b961b2e5cd69b5c4",
+      "asset_sha256": "fbace7e9b5e36374eeb228f266c354709771e59d7fb2be8a0d67b614ca0f24f1"
+    },
+    {
+      "run": "r21-microwave024-r080-l0350-once",
+      "round": "round21_object_tuning_and_fridge_videos",
+      "radius_m": 0.8,
+      "nominal_lead_rad": 0.035,
+      "source_variant": "lead-0.035-2b80ca63d4",
+      "source_file_sha256": "2b80ca63d4a71a240878e0b43e5db7222d340db1ec53161fb4b840a5ab678a84",
+      "asset_sha256": "baece6b3e74d25faabe6ed45d99eb48877d42c190ae3ab91912f288e35d6984e"
+    },
+    {
+      "run": "r21-microwave024-r100-l0250-retest",
+      "round": "round21_object_tuning_and_fridge_videos",
+      "radius_m": 1.0,
+      "nominal_lead_rad": 0.025,
+      "source_variant": "lead-0.025-482dbcd12c",
+      "source_file_sha256": "482dbcd12cb95d5a66cea5b9565a90d7a3fa5a06127e8727b961b2e5cd69b5c4",
+      "asset_sha256": "c4cc7473461c163a9f13c2618c350abe1c7a5ccde1af9fec402ca0609509a818"
+    },
+    {
+      "run": "r21-storagefurniture068-r040-l0525-once",
+      "round": "round21_object_tuning_and_fridge_videos",
+      "radius_m": 0.4,
+      "nominal_lead_rad": 0.0525,
+      "source_variant": "lead-0.0525-0384b78c05",
+      "source_file_sha256": "0384b78c05c3dd7ffec6358f0ad16d869207c5d6bcc49111fd32836cc4eab845",
+      "asset_sha256": "7966eb7b1342eebc293367816b53d1a20f7aaa0d290394e902017318cca37c2a"
+    },
+    {
+      "run": "r21-storagefurniture068-r060-l0400-once",
+      "round": "round21_object_tuning_and_fridge_videos",
+      "radius_m": 0.6,
+      "nominal_lead_rad": 0.04,
+      "source_variant": "lead-0.04-087e805aae",
+      "source_file_sha256": "087e805aae0d3b8953578489f90b77fac1860b438b386ab18db3e803303fa33a",
+      "asset_sha256": "107c0d437811558cbb3393246432581a776118996640bf298c1445116523b26f"
+    },
+    {
+      "run": "r21-storagefurniture068-r080-l0350-once",
+      "round": "round21_object_tuning_and_fridge_videos",
+      "radius_m": 0.8,
+      "nominal_lead_rad": 0.035,
+      "source_variant": "lead-0.035-2b80ca63d4",
+      "source_file_sha256": "2b80ca63d4a71a240878e0b43e5db7222d340db1ec53161fb4b840a5ab678a84",
+      "asset_sha256": "1eedde95067e37255fb379ec6a14f3f4fbd52a899c58a53b394e802ca99fc9ba"
+    },
+    {
+      "run": "r21-storagefurniture068-r100-l0225-once",
+      "round": "round21_object_tuning_and_fridge_videos",
+      "radius_m": 1.0,
+      "nominal_lead_rad": 0.0225,
+      "source_variant": "lead-0.0225-f866be7209",
+      "source_file_sha256": "f866be720911baf40720a028fbb75c1ab721183f592107490923237d428cb6ad",
+      "asset_sha256": "fbace7e9b5e36374eeb228f266c354709771e59d7fb2be8a0d67b614ca0f24f1"
+    },
+    {
+      "run": "r22-c068-r060-handle40-g0-l0300",
+      "round": "round22_cabinet_causal_tuning",
+      "radius_m": 0.6,
+      "nominal_lead_rad": 0.03,
+      "source_variant": "lead-0.03-194d6288af",
+      "source_file_sha256": "194d6288af33fde1faf318b4dcb96ef396e52a1456fb6e1c13f8f50a0ce09142",
+      "asset_sha256": "f56722f46fc53e1709c119d3e3d2d39523225bede8efadf7d015317c11aa0dca"
+    },
+    {
+      "run": "r22-c068-r060-handle40-g0-l0400",
+      "round": "round22_cabinet_causal_tuning",
+      "radius_m": 0.6,
+      "nominal_lead_rad": 0.04,
+      "source_variant": "lead-0.04-087e805aae",
+      "source_file_sha256": "087e805aae0d3b8953578489f90b77fac1860b438b386ab18db3e803303fa33a",
+      "asset_sha256": "f56722f46fc53e1709c119d3e3d2d39523225bede8efadf7d015317c11aa0dca"
+    },
+    {
+      "run": "r22-c068-r060-handle40-g0-l0450",
+      "round": "round22_cabinet_causal_tuning",
+      "radius_m": 0.6,
+      "nominal_lead_rad": 0.045,
+      "source_variant": "lead-0.045-2f8677b702",
+      "source_file_sha256": "2f8677b7026d1ef39e16e90ed694b7981b458ad587ff5760300d098e53218bab",
+      "asset_sha256": "f56722f46fc53e1709c119d3e3d2d39523225bede8efadf7d015317c11aa0dca"
+    },
+    {
+      "run": "r22-c068-r060-original-grasp-l0300",
+      "round": "round22_cabinet_causal_tuning",
+      "radius_m": 0.6,
+      "nominal_lead_rad": 0.03,
+      "source_variant": "lead-0.03-194d6288af",
+      "source_file_sha256": "194d6288af33fde1faf318b4dcb96ef396e52a1456fb6e1c13f8f50a0ce09142",
+      "asset_sha256": "107c0d437811558cbb3393246432581a776118996640bf298c1445116523b26f"
+    },
+    {
+      "run": "r23-c068-r040-handle40-l0525-once",
+      "round": "round23_modified_cabinet_radius_validation",
+      "radius_m": 0.4,
+      "nominal_lead_rad": 0.0525,
+      "source_variant": "lead-0.0525-0384b78c05",
+      "source_file_sha256": "0384b78c05c3dd7ffec6358f0ad16d869207c5d6bcc49111fd32836cc4eab845",
+      "asset_sha256": "3a1bda41ae90268b0cd99e972c4d6bc31a9d7f1ee89e40ce4dec776fc8f51e0c"
+    },
+    {
+      "run": "r23-c068-r080-handle40-l0350-once",
+      "round": "round23_modified_cabinet_radius_validation",
+      "radius_m": 0.8,
+      "nominal_lead_rad": 0.035,
+      "source_variant": "lead-0.035-2b80ca63d4",
+      "source_file_sha256": "2b80ca63d4a71a240878e0b43e5db7222d340db1ec53161fb4b840a5ab678a84",
+      "asset_sha256": "2e13c02de5058eb16140160a8c55065ffe7aa4da4558d7fd9e2388c8d7a549c6"
+    },
+    {
+      "run": "r23-c068-r100-handle40-l0225-once",
+      "round": "round23_modified_cabinet_radius_validation",
+      "radius_m": 1.0,
+      "nominal_lead_rad": 0.0225,
+      "source_variant": "lead-0.0225-f866be7209",
+      "source_file_sha256": "f866be720911baf40720a028fbb75c1ab721183f592107490923237d428cb6ad",
+      "asset_sha256": "596b3b40b08236f98854a695945f96f54184b8e50023ecdafdf5bd51feab4167"
+    },
+    {
+      "run": "r26-c009-r080-pose-repair-l0350-once",
+      "round": "round26_cabinet_pose_repair",
+      "radius_m": 0.8,
+      "nominal_lead_rad": 0.035,
+      "source_variant": "lead-0.035-303411f03d",
+      "source_file_sha256": "303411f03d5128148d1ed7af8df5e5bc3cbb27fd9b5d0ba94e82c5f8b0f6056a",
+      "asset_sha256": "76ee07a4b94c46e9a83ea2e5083e30aa29e1ca0b8642c08eb9c14b086c49e355"
+    },
+    {
+      "run": "r26-c009-r100-pose-repair-l0225-once",
+      "round": "round26_cabinet_pose_repair",
+      "radius_m": 1.0,
+      "nominal_lead_rad": 0.0225,
+      "source_variant": "lead-0.0225-0242b60c46",
+      "source_file_sha256": "0242b60c463b932d40f957b6b9980b4260bdb3521742b360b0f4b6ebc7226d84",
+      "asset_sha256": "786061616a49c8642b760f12e35b03447c8e4cc0dd7adbb245273835a1b69d29"
+    },
+    {
+      "run": "r27-c009-r040-raised-deep-l0525-once",
+      "round": "round27_small_cabinet_short_radii",
+      "radius_m": 0.4,
+      "nominal_lead_rad": 0.0525,
+      "source_variant": "lead-0.0525-0384b78c05",
+      "source_file_sha256": "0384b78c05c3dd7ffec6358f0ad16d869207c5d6bcc49111fd32836cc4eab845",
+      "asset_sha256": "47348ccce0bb8b26d60164648a327c1ef8d63aa305d18c76ddc9c2f7f86a8ebe"
+    },
+    {
+      "run": "r27-c009-r060-raised-deep-l0400-once",
+      "round": "round27_small_cabinet_short_radii",
+      "radius_m": 0.6,
+      "nominal_lead_rad": 0.04,
+      "source_variant": "lead-0.04-351fff65c2",
+      "source_file_sha256": "351fff65c2818d7dc45d0d0d5b15c5a111b948519219968746c435a1f6e0001c",
+      "asset_sha256": "ce6b1da6fcf0d3c5ba65279fdcf9a0ce65d2748076fdaf56c68d34982ea5cd67"
+    },
+    {
+      "run": "r28-c009-r040-baseline-l0300-once",
+      "round": "round28_cabinet_baseline_timing",
+      "radius_m": 0.4,
+      "nominal_lead_rad": 0.03,
+      "source_variant": "lead-0.03-194d6288af",
+      "source_file_sha256": "194d6288af33fde1faf318b4dcb96ef396e52a1456fb6e1c13f8f50a0ce09142",
+      "asset_sha256": "47348ccce0bb8b26d60164648a327c1ef8d63aa305d18c76ddc9c2f7f86a8ebe"
+    },
+    {
+      "run": "r28-c009-r060-baseline-l0300-once",
+      "round": "round28_cabinet_baseline_timing",
+      "radius_m": 0.6,
+      "nominal_lead_rad": 0.03,
+      "source_variant": "lead-0.03-194d6288af",
+      "source_file_sha256": "194d6288af33fde1faf318b4dcb96ef396e52a1456fb6e1c13f8f50a0ce09142",
+      "asset_sha256": "ce6b1da6fcf0d3c5ba65279fdcf9a0ce65d2748076fdaf56c68d34982ea5cd67"
+    },
+    {
+      "run": "r28-c009-r080-baseline-l0300-once",
+      "round": "round28_cabinet_baseline_timing",
+      "radius_m": 0.8,
+      "nominal_lead_rad": 0.03,
+      "source_variant": "lead-0.03-194d6288af",
+      "source_file_sha256": "194d6288af33fde1faf318b4dcb96ef396e52a1456fb6e1c13f8f50a0ce09142",
+      "asset_sha256": "76ee07a4b94c46e9a83ea2e5083e30aa29e1ca0b8642c08eb9c14b086c49e355"
+    },
+    {
+      "run": "r28-c009-r100-baseline-l0300-once",
+      "round": "round28_cabinet_baseline_timing",
+      "radius_m": 1.0,
+      "nominal_lead_rad": 0.03,
+      "source_variant": "lead-0.03-194d6288af",
+      "source_file_sha256": "194d6288af33fde1faf318b4dcb96ef396e52a1456fb6e1c13f8f50a0ce09142",
+      "asset_sha256": "786061616a49c8642b760f12e35b03447c8e4cc0dd7adbb245273835a1b69d29"
+    },
+    {
+      "run": "r29-microwave024-native-v1-baseline",
+      "round": "round29_overnight_interpolation",
+      "radius_m": 0.48070845299706416,
+      "nominal_lead_rad": 0.03,
+      "source_variant": "lead-0.03-dd18f05aa1",
+      "source_file_sha256": "dd18f05aa197f437e1eb063cb6c5ca1b5972a7a9803e891f78d5cefd99935df6",
+      "asset_sha256": "be7633fd38cc60a55dd6d8d1d475640baba206f2d500cd7bd049cb50b1e5b328"
+    },
+    {
+      "run": "r29-microwave024-native-v1-interpolation",
+      "round": "round29_overnight_interpolation",
+      "radius_m": 0.48070845299706416,
+      "nominal_lead_rad": 0.047455721687683486,
+      "source_variant": "lead-0.0474557216877-40c255a280",
+      "source_file_sha256": "40c255a2800ed4091dc66368fee56cc0758e4ac77ffd3f93870cf4db6e9e6879",
+      "asset_sha256": "be7633fd38cc60a55dd6d8d1d475640baba206f2d500cd7bd049cb50b1e5b328"
+    },
+    {
+      "run": "r29-microwave024-r040-v1-baseline",
+      "round": "round29_overnight_interpolation",
+      "radius_m": 0.4,
+      "nominal_lead_rad": 0.03,
+      "source_variant": "lead-0.03-dd18f05aa1",
+      "source_file_sha256": "dd18f05aa197f437e1eb063cb6c5ca1b5972a7a9803e891f78d5cefd99935df6",
+      "asset_sha256": "3026d8e1696f855aa9fa6a50a9c1a6ca822ef6670ccf570e3d534a9cc6bdd960"
+    },
+    {
+      "run": "r29-microwave024-r040-v1-interpolation",
+      "round": "round29_overnight_interpolation",
+      "radius_m": 0.4,
+      "nominal_lead_rad": 0.0525,
+      "source_variant": "lead-0.0525-0384b78c05",
+      "source_file_sha256": "0384b78c05c3dd7ffec6358f0ad16d869207c5d6bcc49111fd32836cc4eab845",
+      "asset_sha256": "3026d8e1696f855aa9fa6a50a9c1a6ca822ef6670ccf570e3d534a9cc6bdd960"
+    },
+    {
+      "run": "r29-microwave024-r050-v1-baseline",
+      "round": "round29_overnight_interpolation",
+      "radius_m": 0.5,
+      "nominal_lead_rad": 0.03,
+      "source_variant": "lead-0.03-dd18f05aa1",
+      "source_file_sha256": "dd18f05aa197f437e1eb063cb6c5ca1b5972a7a9803e891f78d5cefd99935df6",
+      "asset_sha256": "4bd88e134f3828f32e1ad3001c258de33149713d8bcd21b2328be5fc39b006a7"
+    },
+    {
+      "run": "r29-microwave024-r050-v1-interpolation",
+      "round": "round29_overnight_interpolation",
+      "radius_m": 0.5,
+      "nominal_lead_rad": 0.04625,
+      "source_variant": "lead-0.04625-8d7d2328ec",
+      "source_file_sha256": "8d7d2328ecc85caf5826e762024270828688a7e3676d1019bc95078879e6485e",
+      "asset_sha256": "4bd88e134f3828f32e1ad3001c258de33149713d8bcd21b2328be5fc39b006a7"
+    },
+    {
+      "run": "r29-microwave025-native-v1-baseline",
+      "round": "round29_overnight_interpolation",
+      "radius_m": 0.4898999400910355,
+      "nominal_lead_rad": 0.03,
+      "source_variant": "lead-0.03-dd18f05aa1",
+      "source_file_sha256": "dd18f05aa197f437e1eb063cb6c5ca1b5972a7a9803e891f78d5cefd99935df6",
+      "asset_sha256": "b5b4066ccefdb35b9fb4cda56f9ccf545a221fc1737aae80caa0456b2e857516"
+    },
+    {
+      "run": "r29-microwave025-native-v1-interpolation",
+      "round": "round29_overnight_interpolation",
+      "radius_m": 0.4898999400910355,
+      "nominal_lead_rad": 0.04688125374431028,
+      "source_variant": "lead-0.0468812537443-57302c62a5",
+      "source_file_sha256": "57302c62a5e3f113753e46ebfba41d0590db091eb7794bb61e386710dd0267e0",
+      "asset_sha256": "b5b4066ccefdb35b9fb4cda56f9ccf545a221fc1737aae80caa0456b2e857516"
+    },
+    {
+      "run": "r29-microwave025-r050-v1-baseline",
+      "round": "round29_overnight_interpolation",
+      "radius_m": 0.5,
+      "nominal_lead_rad": 0.03,
+      "source_variant": "lead-0.03-dd18f05aa1",
+      "source_file_sha256": "dd18f05aa197f437e1eb063cb6c5ca1b5972a7a9803e891f78d5cefd99935df6",
+      "asset_sha256": "b96b580e39c4eb4993f1b83d51d95d3eff860d3e44502de095e489fd1a036573"
+    },
+    {
+      "run": "r29-microwave025-r050-v1-interpolation",
+      "round": "round29_overnight_interpolation",
+      "radius_m": 0.5,
+      "nominal_lead_rad": 0.04625,
+      "source_variant": "lead-0.04625-8d7d2328ec",
+      "source_file_sha256": "8d7d2328ecc85caf5826e762024270828688a7e3676d1019bc95078879e6485e",
+      "asset_sha256": "b96b580e39c4eb4993f1b83d51d95d3eff860d3e44502de095e489fd1a036573"
+    },
+    {
+      "run": "r29-refrigerator014-native-v1-baseline",
+      "round": "round29_overnight_interpolation",
+      "radius_m": 0.5105340166194353,
+      "nominal_lead_rad": 0.03,
+      "source_variant": "lead-0.03-dd18f05aa1",
+      "source_file_sha256": "dd18f05aa197f437e1eb063cb6c5ca1b5972a7a9803e891f78d5cefd99935df6",
+      "asset_sha256": "d8e009469d1ea5554013aae5d4e044d02be7a69fa98a535d86f7fa7a745ce703"
+    },
+    {
+      "run": "r29-refrigerator014-native-v1-interpolation",
+      "round": "round29_overnight_interpolation",
+      "radius_m": 0.5105340166194353,
+      "nominal_lead_rad": 0.04559162396128529,
+      "source_variant": "lead-0.0455916239613-92fd403938",
+      "source_file_sha256": "92fd403938274842dd17ee4206fa24cdf72beae9d285712f87a85469ac3da346",
+      "asset_sha256": "d8e009469d1ea5554013aae5d4e044d02be7a69fa98a535d86f7fa7a745ce703"
+    },
+    {
+      "run": "r29-refrigerator014-native-v2-baseline",
+      "round": "round29_overnight_interpolation",
+      "radius_m": 0.5105340166194353,
+      "nominal_lead_rad": 0.03,
+      "source_variant": "lead-0.03-dd18f05aa1",
+      "source_file_sha256": "dd18f05aa197f437e1eb063cb6c5ca1b5972a7a9803e891f78d5cefd99935df6",
+      "asset_sha256": "d8e009469d1ea5554013aae5d4e044d02be7a69fa98a535d86f7fa7a745ce703"
+    },
+    {
+      "run": "r29-refrigerator014-native-v2-interpolation",
+      "round": "round29_overnight_interpolation",
+      "radius_m": 0.5105340166194353,
+      "nominal_lead_rad": 0.04559162396128529,
+      "source_variant": "lead-0.0455916239613-92fd403938",
+      "source_file_sha256": "92fd403938274842dd17ee4206fa24cdf72beae9d285712f87a85469ac3da346",
+      "asset_sha256": "d8e009469d1ea5554013aae5d4e044d02be7a69fa98a535d86f7fa7a745ce703"
+    },
+    {
+      "run": "r29-refrigerator014-r040-v1-baseline",
+      "round": "round29_overnight_interpolation",
+      "radius_m": 0.4,
+      "nominal_lead_rad": 0.03,
+      "source_variant": "lead-0.03-dd18f05aa1",
+      "source_file_sha256": "dd18f05aa197f437e1eb063cb6c5ca1b5972a7a9803e891f78d5cefd99935df6",
+      "asset_sha256": "91a26956fbc7932b45ae04fac80dabff411dad19cccd8b0aac26ee35b015c7af"
+    },
+    {
+      "run": "r29-refrigerator014-r040-v1-interpolation",
+      "round": "round29_overnight_interpolation",
+      "radius_m": 0.4,
+      "nominal_lead_rad": 0.0525,
+      "source_variant": "lead-0.0525-0384b78c05",
+      "source_file_sha256": "0384b78c05c3dd7ffec6358f0ad16d869207c5d6bcc49111fd32836cc4eab845",
+      "asset_sha256": "91a26956fbc7932b45ae04fac80dabff411dad19cccd8b0aac26ee35b015c7af"
+    },
+    {
+      "run": "r29-refrigerator014-r050-v1-baseline",
+      "round": "round29_overnight_interpolation",
+      "radius_m": 0.5,
+      "nominal_lead_rad": 0.03,
+      "source_variant": "lead-0.03-dd18f05aa1",
+      "source_file_sha256": "dd18f05aa197f437e1eb063cb6c5ca1b5972a7a9803e891f78d5cefd99935df6",
+      "asset_sha256": "ab32bb2670a10f12aee638a89fa93a645417a4bb610ae726a41726a9f08d2422"
+    },
+    {
+      "run": "r29-refrigerator014-r050-v1-interpolation",
+      "round": "round29_overnight_interpolation",
+      "radius_m": 0.5,
+      "nominal_lead_rad": 0.04625,
+      "source_variant": "lead-0.04625-8d7d2328ec",
+      "source_file_sha256": "8d7d2328ecc85caf5826e762024270828688a7e3676d1019bc95078879e6485e",
+      "asset_sha256": "ab32bb2670a10f12aee638a89fa93a645417a4bb610ae726a41726a9f08d2422"
+    },
+    {
+      "run": "r29-refrigerator015-historical091-v1-baseline",
+      "round": "round29_overnight_interpolation",
+      "radius_m": 0.33740814508890715,
+      "nominal_lead_rad": 0.03,
+      "source_variant": "lead-0.03-dd18f05aa1",
+      "source_file_sha256": "dd18f05aa197f437e1eb063cb6c5ca1b5972a7a9803e891f78d5cefd99935df6",
+      "asset_sha256": "457a4f2f71b3572920e7a9dc45bb197c60450c2ea600f196a2513af5053407c5"
+    },
+    {
+      "run": "r29-refrigerator015-historical091-v1-interpolation",
+      "round": "round29_overnight_interpolation",
+      "radius_m": 0.33740814508890715,
+      "nominal_lead_rad": 0.0525,
+      "source_variant": "lead-0.0525-0384b78c05",
+      "source_file_sha256": "0384b78c05c3dd7ffec6358f0ad16d869207c5d6bcc49111fd32836cc4eab845",
+      "asset_sha256": "457a4f2f71b3572920e7a9dc45bb197c60450c2ea600f196a2513af5053407c5"
+    },
+    {
+      "run": "r29-refrigerator015-native-v1-baseline",
+      "round": "round29_overnight_interpolation",
+      "radius_m": 0.37077818141638147,
+      "nominal_lead_rad": 0.03,
+      "source_variant": "lead-0.03-dd18f05aa1",
+      "source_file_sha256": "dd18f05aa197f437e1eb063cb6c5ca1b5972a7a9803e891f78d5cefd99935df6",
+      "asset_sha256": "3aa91a66a4281ee324f1a01bc84a7c244f4ceb678dbd3dc817c2ebebf7e2bbed"
+    },
+    {
+      "run": "r29-refrigerator015-native-v1-interpolation",
+      "round": "round29_overnight_interpolation",
+      "radius_m": 0.37077818141638147,
+      "nominal_lead_rad": 0.0525,
+      "source_variant": "lead-0.0525-0384b78c05",
+      "source_file_sha256": "0384b78c05c3dd7ffec6358f0ad16d869207c5d6bcc49111fd32836cc4eab845",
+      "asset_sha256": "3aa91a66a4281ee324f1a01bc84a7c244f4ceb678dbd3dc817c2ebebf7e2bbed"
+    },
+    {
+      "run": "r29-refrigerator015-r040-v1-baseline",
+      "round": "round29_overnight_interpolation",
+      "radius_m": 0.4,
+      "nominal_lead_rad": 0.03,
+      "source_variant": "lead-0.03-dd18f05aa1",
+      "source_file_sha256": "dd18f05aa197f437e1eb063cb6c5ca1b5972a7a9803e891f78d5cefd99935df6",
+      "asset_sha256": "0c80aa2c538259c0258a13b4759a23f92626305ff6d498991c38868f56fd92cd"
+    },
+    {
+      "run": "r29-refrigerator015-r040-v1-interpolation",
+      "round": "round29_overnight_interpolation",
+      "radius_m": 0.4,
+      "nominal_lead_rad": 0.0525,
+      "source_variant": "lead-0.0525-0384b78c05",
+      "source_file_sha256": "0384b78c05c3dd7ffec6358f0ad16d869207c5d6bcc49111fd32836cc4eab845",
+      "asset_sha256": "0c80aa2c538259c0258a13b4759a23f92626305ff6d498991c38868f56fd92cd"
+    },
+    {
+      "run": "r29-refrigerator015-r050-v1-baseline",
+      "round": "round29_overnight_interpolation",
+      "radius_m": 0.5,
+      "nominal_lead_rad": 0.03,
+      "source_variant": "lead-0.03-dd18f05aa1",
+      "source_file_sha256": "dd18f05aa197f437e1eb063cb6c5ca1b5972a7a9803e891f78d5cefd99935df6",
+      "asset_sha256": "21d2c3095f16d4a1fef0aa2dc11de3657862e4a18c0f9ee00f8f4d1cd115e0eb"
+    },
+    {
+      "run": "r29-refrigerator015-r050-v1-interpolation",
+      "round": "round29_overnight_interpolation",
+      "radius_m": 0.5,
+      "nominal_lead_rad": 0.04625,
+      "source_variant": "lead-0.04625-8d7d2328ec",
+      "source_file_sha256": "8d7d2328ecc85caf5826e762024270828688a7e3676d1019bc95078879e6485e",
+      "asset_sha256": "21d2c3095f16d4a1fef0aa2dc11de3657862e4a18c0f9ee00f8f4d1cd115e0eb"
+    },
+    {
+      "run": "r29-refrigerator016-native-v1-baseline",
+      "round": "round29_overnight_interpolation",
+      "radius_m": 0.39823736523665915,
+      "nominal_lead_rad": 0.03,
+      "source_variant": "lead-0.03-dd18f05aa1",
+      "source_file_sha256": "dd18f05aa197f437e1eb063cb6c5ca1b5972a7a9803e891f78d5cefd99935df6",
+      "asset_sha256": "ccaefa3cd8af02875c933a6920cbbcfd526deb384f742a60cf792e1a5c1a881b"
+    },
+    {
+      "run": "r29-refrigerator016-native-v1-interpolation",
+      "round": "round29_overnight_interpolation",
+      "radius_m": 0.39823736523665915,
+      "nominal_lead_rad": 0.0525,
+      "source_variant": "lead-0.0525-0384b78c05",
+      "source_file_sha256": "0384b78c05c3dd7ffec6358f0ad16d869207c5d6bcc49111fd32836cc4eab845",
+      "asset_sha256": "ccaefa3cd8af02875c933a6920cbbcfd526deb384f742a60cf792e1a5c1a881b"
+    },
+    {
+      "run": "r29-refrigerator016-r040-v1-baseline",
+      "round": "round29_overnight_interpolation",
+      "radius_m": 0.4,
+      "nominal_lead_rad": 0.03,
+      "source_variant": "lead-0.03-dd18f05aa1",
+      "source_file_sha256": "dd18f05aa197f437e1eb063cb6c5ca1b5972a7a9803e891f78d5cefd99935df6",
+      "asset_sha256": "45e771796179a407217278d55e3a18610ffd2050c96d2c9814809dff2f31d671"
+    },
+    {
+      "run": "r29-refrigerator016-r040-v1-interpolation",
+      "round": "round29_overnight_interpolation",
+      "radius_m": 0.4,
+      "nominal_lead_rad": 0.0525,
+      "source_variant": "lead-0.0525-0384b78c05",
+      "source_file_sha256": "0384b78c05c3dd7ffec6358f0ad16d869207c5d6bcc49111fd32836cc4eab845",
+      "asset_sha256": "45e771796179a407217278d55e3a18610ffd2050c96d2c9814809dff2f31d671"
+    },
+    {
+      "run": "r29-refrigerator016-r050-v1-baseline",
+      "round": "round29_overnight_interpolation",
+      "radius_m": 0.5,
+      "nominal_lead_rad": 0.03,
+      "source_variant": "lead-0.03-dd18f05aa1",
+      "source_file_sha256": "dd18f05aa197f437e1eb063cb6c5ca1b5972a7a9803e891f78d5cefd99935df6",
+      "asset_sha256": "8df4808836831deac849ca8897c12af81980b75f49cbef3d629f6eefbc14b364"
+    },
+    {
+      "run": "r29-refrigerator016-r050-v1-interpolation",
+      "round": "round29_overnight_interpolation",
+      "radius_m": 0.5,
+      "nominal_lead_rad": 0.04625,
+      "source_variant": "lead-0.04625-8d7d2328ec",
+      "source_file_sha256": "8d7d2328ecc85caf5826e762024270828688a7e3676d1019bc95078879e6485e",
+      "asset_sha256": "8df4808836831deac849ca8897c12af81980b75f49cbef3d629f6eefbc14b364"
+    },
+    {
+      "run": "r29-storagefurniture009-native-v1-baseline",
+      "round": "round29_overnight_interpolation",
+      "radius_m": 0.37022170441747987,
+      "nominal_lead_rad": 0.03,
+      "source_variant": "lead-0.03-dd18f05aa1",
+      "source_file_sha256": "dd18f05aa197f437e1eb063cb6c5ca1b5972a7a9803e891f78d5cefd99935df6",
+      "asset_sha256": "e787e7f64d9646fa61a94fd28c6b24315963e74b03fd8c32f0b5647f3464a6b9"
+    },
+    {
+      "run": "r29-storagefurniture009-native-v1-interpolation",
+      "round": "round29_overnight_interpolation",
+      "radius_m": 0.37022170441747987,
+      "nominal_lead_rad": 0.0525,
+      "source_variant": "lead-0.0525-0384b78c05",
+      "source_file_sha256": "0384b78c05c3dd7ffec6358f0ad16d869207c5d6bcc49111fd32836cc4eab845",
+      "asset_sha256": "e787e7f64d9646fa61a94fd28c6b24315963e74b03fd8c32f0b5647f3464a6b9"
+    },
+    {
+      "run": "r29-storagefurniture009-r040-v1-baseline",
+      "round": "round29_overnight_interpolation",
+      "radius_m": 0.4,
+      "nominal_lead_rad": 0.03,
+      "source_variant": "lead-0.03-dd18f05aa1",
+      "source_file_sha256": "dd18f05aa197f437e1eb063cb6c5ca1b5972a7a9803e891f78d5cefd99935df6",
+      "asset_sha256": "3b664540d8d30d84dc69028de07bab94b7209d57a7fb98e60536d6536628e891"
+    },
+    {
+      "run": "r29-storagefurniture009-r040-v1-interpolation",
+      "round": "round29_overnight_interpolation",
+      "radius_m": 0.4,
+      "nominal_lead_rad": 0.0525,
+      "source_variant": "lead-0.0525-0384b78c05",
+      "source_file_sha256": "0384b78c05c3dd7ffec6358f0ad16d869207c5d6bcc49111fd32836cc4eab845",
+      "asset_sha256": "3b664540d8d30d84dc69028de07bab94b7209d57a7fb98e60536d6536628e891"
+    },
+    {
+      "run": "r29-storagefurniture022-native-v1-baseline",
+      "round": "round29_overnight_interpolation",
+      "radius_m": 0.3401976429112756,
+      "nominal_lead_rad": 0.03,
+      "source_variant": "lead-0.03-dd18f05aa1",
+      "source_file_sha256": "dd18f05aa197f437e1eb063cb6c5ca1b5972a7a9803e891f78d5cefd99935df6",
+      "asset_sha256": "104129c0e4ea5cc718d8f03b1b8612a5b9f887c992bfaf67fae199b37a106948"
+    },
+    {
+      "run": "r29-storagefurniture022-native-v1-interpolation",
+      "round": "round29_overnight_interpolation",
+      "radius_m": 0.3401976429112756,
+      "nominal_lead_rad": 0.0525,
+      "source_variant": "lead-0.0525-0384b78c05",
+      "source_file_sha256": "0384b78c05c3dd7ffec6358f0ad16d869207c5d6bcc49111fd32836cc4eab845",
+      "asset_sha256": "104129c0e4ea5cc718d8f03b1b8612a5b9f887c992bfaf67fae199b37a106948"
+    },
+    {
+      "run": "r29-storagefurniture068-native-v2-baseline",
+      "round": "round29_overnight_interpolation",
+      "radius_m": 0.4150693726661878,
+      "nominal_lead_rad": 0.03,
+      "source_variant": "lead-0.03-dd18f05aa1",
+      "source_file_sha256": "dd18f05aa197f437e1eb063cb6c5ca1b5972a7a9803e891f78d5cefd99935df6",
+      "asset_sha256": "c3701e88b643fa7f47b2ee476805fdf9d86d8c80041dc8a7f88cfa2dc5d9b35b"
+    },
+    {
+      "run": "r29-storagefurniture068-native-v2-interpolation",
+      "round": "round29_overnight_interpolation",
+      "radius_m": 0.4150693726661878,
+      "nominal_lead_rad": 0.05155816420836326,
+      "source_variant": "lead-0.0515581642084-96a9f41976",
+      "source_file_sha256": "96a9f4197672afee75274c6cac99801ad802c04f6a07f2e3fa4b4b9806046ec4",
+      "asset_sha256": "c3701e88b643fa7f47b2ee476805fdf9d86d8c80041dc8a7f88cfa2dc5d9b35b"
+    },
+    {
+      "run": "r29-storagefurniture073-native-v2-baseline",
+      "round": "round29_overnight_interpolation",
+      "radius_m": 0.5382336064354654,
+      "nominal_lead_rad": 0.03,
+      "source_variant": "lead-0.03-dd18f05aa1",
+      "source_file_sha256": "dd18f05aa197f437e1eb063cb6c5ca1b5972a7a9803e891f78d5cefd99935df6",
+      "asset_sha256": "f86a8b48767a7c0280a89018616f5b162feac9907092773fe7574b262fd27040"
+    },
+    {
+      "run": "r29-storagefurniture073-native-v2-interpolation",
+      "round": "round29_overnight_interpolation",
+      "radius_m": 0.5382336064354654,
+      "nominal_lead_rad": 0.043860399597783414,
+      "source_variant": "lead-0.0438603995978-4c39dc87d7",
+      "source_file_sha256": "4c39dc87d7f9c8cefdf68882d2e9ea8ca7509948d233e979ee96e6526758ae4f",
+      "asset_sha256": "f86a8b48767a7c0280a89018616f5b162feac9907092773fe7574b262fd27040"
+    }
+  ]
+}
