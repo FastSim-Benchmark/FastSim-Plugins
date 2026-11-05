@@ -84,6 +84,7 @@ return text;
 }
 function placeMetric(a){
 const m=a.metrics||{},cfg=a.rule||{},surface=m.surface_proximity;
+if(a.placement_policy==='container_released_stable/1'){const c=m.container_containment||{},r=m.release_stability||{};return (c.projection_policy?'俯视投影覆盖 ':'容器内部覆盖 ')+num(scaled(c.inside_fraction,100),1)+'% / '+(c.inside_comparison==='greater'?'须大于 ':'至少 ')+num(scaled(c.required_inside_fraction,100),0)+'%；'+(c.passed===true?'主要几何及根位置均在内部':'尚未进入有效内部区域')+'；'+(r.released?'已松爪':'未确认松爪')+'；稳定 '+num(r.stable_s,2)+' / '+num(r.hold_s??0.75,2)+' s'+(c.projection_policy?'；物体最低点距槽底 '+num(scaled(c.bottom_to_floor_m,100),2)+' cm（允许 -'+num(scaled(c.below_floor_tolerance_m,100),1)+' 至 '+num(scaled(c.max_floor_gap_m,100),1)+' cm）':'')+'；不检查朝向';}
 if(a.placement_policy==='position_only/2')return '物体根位置三维距离 '+num(scaled(m.position?.value,100))+' cm / '+num(scaled(cfg.position_tolerance_m,100))+' cm；仅位置判定；≤5cm 100分，≤8cm 80分，≤10cm 60分；>10cm 0分'+(a.goal_provenance?'；目标：'+(a.goal_derived?'运动学推导（derived）':'源YAML显式'):'');
 if(a.placement_policy==='root_distance_and_surface_gap/3'||a.placement_policy==='support_settled_position/4'||surface){
 let text=(a.placement_policy==='support_settled_position/4'?'落稳位置误差（水平误差与承接面间隙） ':'物体目标位置误差 ')+num(scaled(m.position?.value,100))+' cm / '+num(scaled(cfg.position_tolerance_m,100))+' cm；目标表面间隙 '+num(scaled(surface?.gap_m,1000),3)+' mm / '+num(scaled(surface?.threshold_m??cfg.surface_gap_tolerance_m??.005,1000),3)+' mm（几何贴近）';

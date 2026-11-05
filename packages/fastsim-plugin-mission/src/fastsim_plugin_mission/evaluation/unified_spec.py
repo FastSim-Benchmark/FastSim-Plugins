@@ -174,7 +174,14 @@ def compile_unified(
         if atom["kind"] == "place":
             atom.setdefault("completion_rule", default_rule())
             atom["stable_release_hold_s"] = atom["completion_rule"]["hold_s"]
+    from .source_actions import semantic_settings
+    container_placements = copy.deepcopy(semantic_settings(raw).get('container_placements', []))
+    grasp_retry_policy = semantic_settings(raw).get('grasp_retry_policy')
     raw["evaluation"] = dict(atomic_tasks=atoms)
+    if grasp_retry_policy:
+        raw['evaluation']['grasp_retry_policy'] = grasp_retry_policy
+    if container_placements:
+        raw['evaluation']['container_placements'] = container_placements
     spec = compile_spec(raw, sample_id=sample_id, duration_s=duration_s,
                         robot_manifests=robot_manifests, grasp_overrides=grasp_overrides,
                         place_overrides=place_overrides)

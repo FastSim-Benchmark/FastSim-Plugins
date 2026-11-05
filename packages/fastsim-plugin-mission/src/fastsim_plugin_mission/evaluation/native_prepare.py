@@ -13,6 +13,10 @@ def prepare_specification(source, project, output, *, sample_id, source_uri, dur
     # Match the batch entry: coffee requires collision-derived cup evidence,
     # not a hand-authored radius or an inference-time geometry substitute.
     from .source_actions import semantic_settings
+    settings = semantic_settings(raw)
+    if settings.get('container_placements'):
+        from .container_place import compile_regions
+        settings['container_placements'] = compile_regions(raw, settings['container_placements'], source=source, project=project)
     from .coffee import compile_cup_region
     from copy import deepcopy
     coffee_regions=[]
