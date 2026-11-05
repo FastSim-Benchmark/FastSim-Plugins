@@ -24,7 +24,8 @@ from .test_fastsim_contract import _binding, _Scenario
 
 @pytest.mark.parametrize("stage", ["prepare", "revalidate"])
 @pytest.mark.parametrize("failure", ["transient", "exhausted", "reset", "cancelled", "close"])
-def test_wholebody_recaptures_before_solving_and_closes_each_attempt(monkeypatch, stage, failure):
+@pytest.mark.parametrize("carrying", [False, True])
+def test_wholebody_recaptures_before_solving_and_closes_each_attempt(monkeypatch, stage, failure, carrying):
     async def run():
         monkeypatch.setattr(mission_module, "_CAPTURE_STALE_RETRY_LIMIT", 2)
         plugin = object.__new__(mission_module.MissionPlugin)
@@ -42,7 +43,8 @@ def test_wholebody_recaptures_before_solving_and_closes_each_attempt(monkeypatch
                     raise RuntimeError("resource close failed")
 
             async def revalidate(self, **kwargs):
-                assert kwargs["expected_motion_entities"] == ("door", "robot")
+                assert kwargs["expected_motion_entities"] == (("door", "milk", "robot") if carrying
+                                                             else ("door", "robot"))
                 if stage == "revalidate":
                     fail()
 
@@ -76,6 +78,7 @@ def test_wholebody_recaptures_before_solving_and_closes_each_attempt(monkeypatch
             if failure == "transient":
                 await plugin._capture_wholebody_step(
                     capture=capture, target_entity_id="robot", door_entity_id="door", resources=resources,
+                    robot_collision_exempt_entities=("milk",) if carrying else (),
                 )
                 assert len(leases) == 2 and not leases[-1].closed and not valid_closed
             else:
@@ -84,6 +87,7 @@ def test_wholebody_recaptures_before_solving_and_closes_each_attempt(monkeypatch
                 with pytest.raises(expected):
                     await plugin._capture_wholebody_step(
                         capture=capture, target_entity_id="robot", door_entity_id="door", resources=resources,
+                        robot_collision_exempt_entities=("milk",) if carrying else (),
                     )
                 assert len(leases) == (3 if failure == "exhausted" else 1)
         assert all(lease.closed for lease in leases)
@@ -94,7 +98,7 @@ def test_wholebody_recaptures_before_solving_and_closes_each_attempt(monkeypatch
 
 @pytest.mark.parametrize("outcome,mode", [
     (outcome, mode) for outcome in ("complete", "reject", "budget", "stale-start")
-    for mode in ("single", "secondary", "handoff")
+    for mode in ("single", "secondary", "handoff", "carrying")
 ] + [("incremental-release", "handoff"), ("release-clear-hold", "handoff"),
      ("release-unload-hold", "handoff"),
      ("release-unload-overlap", "handoff"),
@@ -106,7 +110,7 @@ def test_wholebody_recaptures_before_solving_and_closes_each_attempt(monkeypatch
 def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
     monkeypatch, tmp_path, outcome, mode, with_reference,
 ):
-    secondary, handoff = mode != "single", mode == "handoff"
+    secondary, handoff = mode in ("secondary", "handoff"), mode == "handoff"
     async def run():
         plugin, target, lease, _service, _solver = await _configured_plugin(monkeypatch, tmp_path)
         clock_view = lease.revalidation.validated_at
@@ -191,8 +195,9 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
         class Capture:
             robot = None
             swept_obstacle_names = frozenset(("panel",))
-            def begin_motion(self, motion, planar_joints):
+            def begin_motion(self, motion, planar_joints, *, robot_collision_exempt_entities=()):
                 assert not planar_joints
+                assert robot_collision_exempt_entities == (("objects.milk",) if mode == "carrying" else ())
 
             def physical_positions(self, positions):
                 return positions
@@ -349,7 +354,7 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
             configure_motion=lambda key, numeric: (configurations.append((key, numeric)), Ok(None))[1],
         )
         plugin._validate_tree_holds = lambda *_args: None
-        plugin._pose_entity_ids = {"door": "doors.door"}
+        plugin._pose_entity_ids = {"door": "doors.door", "milk": "objects.milk"}
         velocity_limits = {name: .25 + .05 * index for index, name in enumerate(target.joint_ids)}
         construction_limits = {
             "velocity": dict.fromkeys(target.joint_ids, 1.),
@@ -383,6 +388,8 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
             return execution
         monkeypatch.setattr(door_execution, "RevoluteDoorExecution", create_execution)
         data = document()
+        if mode == "carrying":
+            data["robot_collision_exempt_objects"] = ["milk"]
         if secondary:
             data["secondary_ee"] = secondary_document()
         if handoff:
@@ -577,7 +584,9 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
             # the worker. An outer catch would still leave this failure recorded.
             assert not background_failures
         assert execution.closed and lease.closed and lease.revalidation.closed
-        assert all(entities == ("doors.door", "robots.arm") for entities, _timeout in lease.revalidation_calls)
+        expected_entities = (("doors.door", "objects.milk", "robots.arm") if mode == "carrying"
+                             else ("doors.door", "robots.arm"))
+        assert all(entities == expected_entities for entities, _timeout in lease.revalidation_calls)
 
     asyncio.run(run())
 

@@ -185,6 +185,10 @@ def _decode_motion(value: object, path: str) -> MotionConfig:
                 kind=motion_kind,
                 robot=robot,
                 solver_profile=solver_profile,
+                robot_collision_exempt_objects=tuple(as_sequence(
+                    mapping.get("robot_collision_exempt_objects", []),
+                    child_path(path, "robot_collision_exempt_objects"),
+                )),
                 free_joints=tuple(as_non_empty_string(n, child_path(path, "free_joints")) for n in
                                   as_sequence(mapping.get("free_joints", []), child_path(path, "free_joints"))),
                 unspecified_joints=as_non_empty_string(mapping.get("unspecified_joints", "hold_current"),
@@ -402,6 +406,10 @@ def encode_motion(value: MotionConfig) -> dict[str, object]:
             del door["handoff"]["order"]
         if value.active_hand_speed_rad_s is None:
             del door["active_hand_speed_rad_s"]
+        if value.robot_collision_exempt_objects:
+            door["robot_collision_exempt_objects"] = list(value.robot_collision_exempt_objects)
+        else:
+            del door["robot_collision_exempt_objects"]
         if value.secondary_ee is None:
             del door["secondary_ee"]
         else:

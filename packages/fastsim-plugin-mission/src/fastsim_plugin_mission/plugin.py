@@ -2357,6 +2357,7 @@ class MissionPlugin:
                     aliases.add(motion.hold_axis.object)
                 if isinstance(motion, RevoluteDoorMotion):
                     aliases.add(motion.door.object)
+                    aliases.update(motion.robot_collision_exempt_objects)
                 pose_targets = tuple(motion_pose_targets(motion).values())
                 if isinstance(motion, RevoluteDoorMotion) and motion_pose_target(motion) is not None:
                     pose_targets = (cast(PoseTarget, motion_pose_target(motion)),)
@@ -4387,6 +4388,8 @@ class MissionPlugin:
                     keys.add(f"object:{self._attachment_entity_ids[motion.object]}")
                 if isinstance(motion, RevoluteDoorMotion):
                     keys.add(f"object:{self._pose_entity_ids[motion.door.object]}")
+                    keys.update(f"object:{self._pose_entity_ids[alias]}"
+                                for alias in motion.robot_collision_exempt_objects)
                     release = self._external_door_release(motion)
                     if release is not None:
                         release_target = self._target_for_motion(release)
@@ -5905,6 +5908,7 @@ class MissionPlugin:
         target_entity_id: str,
         door_entity_id: str,
         resources: AsyncExitStack,
+        robot_collision_exempt_entities: tuple[str, ...] = (),
     ) -> PlanningRevalidationLease:
         """Acquire a fresh QP observation before advancing numerical execution."""
         planning, session = self._planning, self._session
@@ -5922,7 +5926,9 @@ class MissionPlugin:
                 try:
                     await capture.prepare(lease)
                     revalidation = await lease.revalidate(
-                        expected_motion_entities=tuple(sorted({target_entity_id, door_entity_id}, key=str.encode)),
+                        expected_motion_entities=tuple(sorted(
+                            {target_entity_id, door_entity_id, *robot_collision_exempt_entities}, key=str.encode,
+                        )),
                         timeout=self._motion_timeout_s,
                     )
                 except PlanningCaptureError as error:
@@ -6003,7 +6009,13 @@ class MissionPlugin:
             )
             self._wholebody_captures[capture_key] = capture
         capture.config = config
-        capture.begin_motion(motion, self._solver_carrier_for(motion.solver_profile, target))
+        collision_exempt_entities = tuple(
+            self._pose_entity_ids[alias] for alias in motion.robot_collision_exempt_objects
+        )
+        capture.begin_motion(
+            motion, self._solver_carrier_for(motion.solver_profile, target),
+            **({"robot_collision_exempt_entities": collision_exempt_entities} if collision_exempt_entities else {}),
+        )
         from fastsim_wholebody_qp import JointMotion, SolverConfig
 
         from .task.motions.door_execution import (
@@ -6042,6 +6054,8 @@ class MissionPlugin:
                         target_entity_id=target.entity_id,
                         door_entity_id=door_entity,
                         resources=resources,
+                        **({"robot_collision_exempt_entities": collision_exempt_entities}
+                           if collision_exempt_entities else {}),
                     )
                     revalidated_at = time.perf_counter()
                     view = revalidation.validated_at
@@ -6936,7 +6950,9 @@ class MissionPlugin:
                                 return admitted
 
                             release_admission = admit_release
-                            release_entities = (target.entity_id, door_entity)
+                            release_entities = tuple(dict.fromkeys(
+                                (target.entity_id, door_entity, *collision_exempt_entities),
+                            ))
                         self._publish("mission.revolute_door.release", {
                             "ordinal": ordinal, "motion": motion.name,
                             "group": release_target.group, "joints": dict(release_increment.joints),

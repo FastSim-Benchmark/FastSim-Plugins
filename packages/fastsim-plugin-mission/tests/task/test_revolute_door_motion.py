@@ -41,6 +41,23 @@ def secondary_document(position=(0.3, 1, 0), tool_frame="left"):
     }}
 
 
+def test_robot_collision_exempt_objects_roundtrip_and_default():
+    default = decode_motion(document(), "$")
+    assert default.robot_collision_exempt_objects == ()
+    assert "robot_collision_exempt_objects" not in encode_motion(default)
+    motion = decode_motion({**document(), "robot_collision_exempt_objects": ["milk", "phone"]}, "$")
+    assert motion.robot_collision_exempt_objects == ("milk", "phone")
+    assert encode_motion(motion)["robot_collision_exempt_objects"] == ["milk", "phone"]
+    assert decode_motion(encode_motion(motion), "$") == motion
+
+
+@pytest.mark.parametrize("value", [None, "milk", {}, [""], [" milk"], [True], [3], [["milk"]],
+                                   ["milk", "milk"], ["door"], ["robot"]])
+def test_invalid_robot_collision_exempt_objects(value):
+    with pytest.raises(ConfigurationError, match="robot_collision_exempt_objects"):
+        decode_motion({**document(), "robot_collision_exempt_objects": value}, "$")
+
+
 @pytest.mark.parametrize("secondary", [False, True])
 def test_roundtrip_preserves_simple_and_optional_second_ee(secondary):
     value = document()

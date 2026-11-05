@@ -205,6 +205,94 @@ def test_single_grasp_preserves_full_scene_but_panel_push_keeps_its_capture_poli
     assert far_id not in {item.name for item in capture.state(view).obstacles}
 
 
+def test_robot_collision_exemption_reaches_qp_and_resets_on_next_motion(coherent_door_capture):
+    from fastsim_wholebody_qp import WholeBodyQP
+
+    capture, view, far_id = coherent_door_capture
+    motion = replace(capture.motion, handoff=None, secondary_ee=None, secondary_frame=None)
+    # Separate the robot's moving hand from its base; place a held object
+    # overlapping the hand and an ordinary obstacle just outside the hand.
+    view.scene_state.articulation_states[0].positions = (.4,)
+    right_pose = SimpleNamespace(frame_id="world", xyz_m=(10.4, -2., 0.), quat_xyzw=(0., 0., 0., 1.))
+    view.scene_state.link_states[1].pose = right_pose
+    view.geometry_transforms.transforms[1].world_pose = right_pose
+    payload_pose = SimpleNamespace(**{**vars(right_pose), "xyz_m": (10.47, -2., 0.)})
+    template = view.geometry_catalog.entries[-1]
+    payload = SimpleNamespace(**{**vars(template), "entity_id": "objects.milk", "geometry_id": "milk-body",
+                                 "inline": InlineBox((.06, .06, .06)),
+                                 "motion_class": GeometryMotionClass.DYNAMIC})
+    cap = SimpleNamespace(**{**vars(payload), "geometry_id": "milk-cap"})
+    other = SimpleNamespace(**{**vars(payload), "entity_id": "objects.other", "geometry_id": "other-body"})
+    other_pose = SimpleNamespace(**{**vars(right_pose), "xyz_m": (10.54, -2., 0.)})
+    entries = (payload, cap, other)
+    view.geometry_catalog.entries += entries
+    view.geometry_transforms.transforms += tuple(
+        SimpleNamespace(geometry_id=entry.geometry_id, world_pose=pose)
+        for entry, pose in zip(entries, (payload_pose, payload_pose, other_pose), strict=True)
+    )
+    twist = view.scene_state.link_states[1].twist
+    view.scene_state.entity_states = (
+        SimpleNamespace(entity_id="objects.milk", pose=payload_pose, twist=twist),
+        SimpleNamespace(entity_id="objects.other", pose=other_pose, twist=twist),
+    )
+    capture.begin_motion(motion, ())
+    asyncio.run(capture.prepare(SimpleNamespace(view=view)))
+    default = capture.state(view)
+    solver = WholeBodyQP(capture.robot, 0, obstacle_capacity=16)
+    try:
+        q = capture.robot.configuration(default.positions)
+        target = capture.robot.pose("right")
+        before = solver.step(q, obstacles=default.obstacles, frame_targets={"right": target})
+        assert before.distances["milk-body"] < 0
+        assert before.distances["milk-cap"] < 0
+        carrying = replace(motion, robot_collision_exempt_objects=("milk",))
+        capture.begin_motion(carrying, (), robot_collision_exempt_entities=("objects.milk",))
+        # Same cached catalog: the permission must still change immediately.
+        asyncio.run(capture.prepare(SimpleNamespace(view=view)))
+        exempt = capture.state(view)
+        frames = frozenset({"base", "right", "left"})
+        for obstacle in exempt.obstacles:
+            if obstacle.name in {"milk-body", "milk-cap"}:
+                assert obstacle.allowed_frames == frames
+            elif obstacle.name in {far_id, "other-body"}:
+                assert not obstacle.allowed_frames
+        assert len(exempt.obstacles) == len(default.obstacles)
+        assert exempt.obstacles[0].allowed_frames == default.obstacles[0].allowed_frames
+        after = solver.step(q, obstacles=exempt.obstacles, frame_targets={"right": target})
+        assert after.velocity is not None
+        assert "milk-body" not in after.distances and "milk-cap" not in after.distances
+        assert after.distances["other-body"] == pytest.approx(before.distances["other-body"])
+        assert after.distances["self"] == pytest.approx(before.distances["self"])
+        assert after.active_constraints < before.active_constraints
+        capture.begin_motion(motion, ())
+        asyncio.run(capture.prepare(SimpleNamespace(view=view)))
+        restored = solver.step(q, obstacles=capture.state(view).obstacles, frame_targets={"right": target})
+        assert restored.distances["milk-body"] == pytest.approx(before.distances["milk-body"])
+        assert restored.active_constraints == before.active_constraints
+    finally:
+        solver.close()
+
+
+@pytest.mark.parametrize("entity", ["robot", "door"])
+def test_robot_collision_exemption_cannot_hide_robot_or_door_through_alias(coherent_door_capture, entity):
+    capture, _, _ = coherent_door_capture
+    motion = replace(capture.motion, robot_collision_exempt_objects=("alias",))
+    with pytest.raises(PluginContractError, match="robot or door entity"):
+        capture.begin_motion(motion, (), robot_collision_exempt_entities=(entity,))
+
+
+def test_robot_collision_exemption_requires_resolved_collidable_entity(coherent_door_capture):
+    capture, view, _ = coherent_door_capture
+    motion = replace(capture.motion, robot_collision_exempt_objects=("milk",))
+    with pytest.raises(PluginContractError, match="resolved object aliases"):
+        capture.begin_motion(motion, ())
+    capture.begin_motion(motion, (), robot_collision_exempt_entities=("missing",))
+    with pytest.raises(PluginContractError, match="no collision geometry"):
+        asyncio.run(capture.prepare(SimpleNamespace(view=view)))
+    with pytest.raises(PluginContractError, match="no collision geometry"):
+        capture.state(view)
+
+
 @pytest.mark.parametrize("shelf_joint", ["fixed", "prismatic"])
 def test_moving_door_inventory_uses_fixed_descendants_and_expanded_parts(coherent_door_capture, shelf_joint):
     import asyncio

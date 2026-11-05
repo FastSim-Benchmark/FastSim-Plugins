@@ -13,6 +13,51 @@ FastSim-WholeBodyQP library owns Pinocchio, Coal, Pink and OSQP; Mission owns sc
 capture, resource leases, physical bindings, control submission and cancellation.
 No changes to the FastSim or UniRoboSim implementation are required.
 
+## Held-object collision exemptions
+
+Add this field to the `revolute_door` Motion that opens the door while carrying an object:
+
+```yaml
+robot_collision_exempt_objects: [milk_box]
+```
+
+Each value is a bound task object alias, resolved like `door.object`. The field is
+a sibling of `door`, `contact`, and `solver_profile`, not a solver config option.
+The default empty list preserves existing collision checks. Multiple objects are supported.
+
+For a `scene.objects` entity, also merge this planning scope into the Run's
+existing `plugins.mission.access`, preserving its `services`, `control`, and
+`observe` grants, including the services and control scope required by
+`planning.capture`. This list uses canonical scene entity IDs, not task aliases:
+
+```yaml
+plugins:
+  mission:
+    access:
+      # Preserve existing services, control, and observe grants.
+      planning:
+        expected_motion_entities: [objects.milk_box]
+```
+
+This authorizes the expected motion during scene revalidation without adding
+the object to robot control bindings. Missing scope is rejected with
+`expected motion entity is outside the plugin binding`.
+
+Every collision geometry of each selected entity is exempt from checks against
+all robot collision links in this motion's QP and geometry checks using the same
+capture. Robot self-collision, other objects, and door contact rules retain their
+existing behavior. Duplicate or unknown aliases, entities without collision
+geometry, and aliases resolving to the robot or current door are rejected. The
+objects remain in the capture with normal geometry, pose, and velocity validation.
+
+The permission lasts for this Motion only. Omit the field or set `[]` on the next
+Motion to restore checks, including when reusing the solver and geometry cache.
+This is an explicit declaration by the caller: it does not detect grasping,
+slipping, or release and does not require a simulation attachment. Use it after
+establishing a grasp; dropping the object during the motion does not revoke the
+permission. It creates no physical attachment or simulation contact filter and
+adds no carried-volume planning against doors, walls, or other environment geometry.
+
 ## Optional active-hand velocity reference (0.1.27)
 
 `active_hand_speed_rad_s` opts a `release_then_enter` Motion into a measured-hinge

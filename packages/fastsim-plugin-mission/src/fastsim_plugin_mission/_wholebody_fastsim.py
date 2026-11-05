@@ -85,13 +85,35 @@ class WholeBodyCapture:
         self._planar_joints: tuple[str, ...] = ()
         self._planar_mapping: PlanarMapping | None = None
         self._obstacle_window = BaseObstacleWindow()
+        self._robot_collision_exempt_entities: frozenset[str] = frozenset()
 
-    def begin_motion(self, motion: RevoluteDoorMotion, planar_joints: tuple[str, ...]) -> None:
+    def begin_motion(
+        self, motion: RevoluteDoorMotion, planar_joints: tuple[str, ...], *,
+        robot_collision_exempt_entities: tuple[str, ...] = (),
+    ) -> None:
         """Freeze a new numeric base anchor without rebuilding kinematics or geometry."""
+        if len(robot_collision_exempt_entities) != len(motion.robot_collision_exempt_objects):
+            raise PluginContractError("robot collision exemptions require resolved object aliases")
+        if any(not isinstance(entity, str) or not entity or entity != entity.strip()
+               for entity in robot_collision_exempt_entities):
+            raise PluginContractError("robot collision exemptions require exact entity IDs")
+        if {self.robot_entity, self.door_entity} & set(robot_collision_exempt_entities):
+            raise PluginContractError("robot collision exemptions cannot select the robot or door entity")
         self.motion = motion
+        self._robot_collision_exempt_entities = frozenset(robot_collision_exempt_entities)
         self._planar_joints = planar_joints
         self._planar_mapping = None
         self.root = None
+
+    def _validate_robot_collision_exemptions(self, entries: tuple[GeometryCatalogEntry, ...]) -> None:
+        if bool(self.motion.robot_collision_exempt_objects) != bool(self._robot_collision_exempt_entities):
+            raise PluginContractError("robot collision exemptions require resolved object aliases")
+        if not self._robot_collision_exempt_entities:
+            return
+        available = {entry.entity_id for entry in entries}
+        missing = self._robot_collision_exempt_entities - available
+        if missing:
+            raise PluginContractError(f"robot collision exemptions have no collision geometry: {sorted(missing)}")
 
     def solver_positions(self, positions: Mapping[str, float]) -> dict[str, float]:
         if not self._planar_joints:
@@ -127,6 +149,7 @@ class WholeBodyCapture:
         self._contact_link(view)
         if self.motion.handoff is not None:
             self._contact_link(view, self.motion.handoff.push_geometry)
+        self._validate_robot_collision_exemptions(entries)
         if entries == self.entries:
             return
         # Static contact exclusions cannot exempt a moving panel or a whole door.
@@ -327,6 +350,7 @@ class WholeBodyCapture:
         )
         if entries != self.entries:
             raise PluginContractError("wholebody geometry changed during revalidation")
+        self._validate_robot_collision_exemptions(entries)
 
         worlds = {item.frame_id for item in view.frame_catalog.frames if item.kind is FrameKind.WORLD}
         world = _one(list(worlds), "world frame")
@@ -498,6 +522,8 @@ class WholeBodyCapture:
                 if entry.geometry_id == self.motion.contact.geometry
                 else self.config.allowed_static_contacts.get(entry.geometry_id, ())
             )
+            if entry.entity_id in self._robot_collision_exempt_entities:
+                allowed = model_frames
             parts = self._obstacle_parts(
                 entry, world_pose, model_from_world, linear, angular, frozenset(allowed),
                 None if full_scene or entry.geometry_id in {

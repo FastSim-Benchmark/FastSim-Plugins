@@ -448,6 +448,8 @@ class RevoluteDoorMotion:
     free_joints: tuple[str, ...] = ()
     unspecified_joints: str = "hold_current"
     active_hand_speed_rad_s: float | None = field(default=None, kw_only=True)
+    # Explicit robot/object collision permission, scoped to this door motion.
+    robot_collision_exempt_objects: tuple[str, ...] = field(default=(), kw_only=True)
 
     constraints: MotionConstraints | None = field(default=None, kw_only=True)
 
@@ -464,6 +466,14 @@ class RevoluteDoorMotion:
         ):
             if not isinstance(getattr(self, name), expected):
                 raise TypeError(f"{name} must be a {expected.__name__}")
+        objects = self.robot_collision_exempt_objects
+        if not isinstance(objects, (tuple, list)) or any(
+            not isinstance(name, str) or not name or name != name.strip() for name in objects
+        ):
+            raise ValueError("robot_collision_exempt_objects must be a sequence of exact object aliases")
+        if len(set(objects)) != len(objects) or self.door.object in objects or self.robot in objects:
+            raise ValueError("robot_collision_exempt_objects must be unique and cannot include the robot or door")
+        object.__setattr__(self, "robot_collision_exempt_objects", tuple(objects))
         if self.secondary_ee is not None and not isinstance(self.secondary_ee, PoseTarget):
             raise TypeError("secondary_ee must be a PoseTarget")
         if (self.secondary_ee is None) != (self.secondary_frame is None):
