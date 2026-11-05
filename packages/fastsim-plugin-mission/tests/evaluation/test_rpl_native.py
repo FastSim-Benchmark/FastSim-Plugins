@@ -56,3 +56,46 @@ def test_ik_failure_settles_unfinished_atom_as_failed(tmp_path):
     report=observer.finalize('failed',controller_failure=dict(kind='ik_rejection'))
     assert report['total_score']==0 and report['success'] is False
     assert report['controller_failure']
+
+@pytest.mark.parametrize('advance', [False, True])
+def test_synchronous_geometry_cut_rejects_physical_tick_changes(monkeypatch, advance):
+    from fastsim_plugin_mission.evaluation import rpl_geometry
+    from fastsim_plugin_mission.evaluation.models import EvaluationSnapshot
+    native = rpl_geometry.NativeGeometryEvidence.__new__(rpl_geometry.NativeGeometryEvidence)
+    native.world = S(tick=1)
+    native.current = S(scene_catalog=None, scene_state=None, frame_catalog=None, frame_transforms=None)
+    native.refresh = lambda: None
+    async def snapshot():
+        if advance:native.world.tick = 2
+        return S()
+    native.source = S(snapshot=snapshot)
+    native.reader = S(read=lambda *args: ())
+    monkeypatch.setattr(rpl_geometry, 'replace', lambda value, **fields: fields)
+    if advance:
+        with pytest.raises(ValueError, match='advanced during evaluation'):native.snapshot()
+    else:
+        assert native.snapshot() == {'surface_evidence': ()}
+
+
+def test_operator_end_rescores_only_measured_prefix_and_keeps_completed_score(tmp_path):
+    import json
+    from fastsim_plugin_mission.evaluation.native_stop import settle
+    root=tmp_path/'batch';case='case';rollout=root/'runs'/case/'cases'/case/'execution-0000/rollout'
+    rollout.mkdir(parents=True)
+    atoms=[dict(id='done',kind='place',object_entity_id='objects.item',robot_entity_id='robots.g2',
+                gripper_owner_link='tcp',goal_xyz_m=[1,0,0],placement_policy='position_only/2'),
+           dict(id='unfinished',kind='place',object_entity_id='objects.item',robot_entity_id='robots.g2',
+                gripper_owner_link='tcp',goal_xyz_m=[3,0,0],placement_policy='position_only/2')]
+    specification=compile_spec(dict(evaluation=dict(atomic_tasks=atoms)),sample_id=case,duration_s=300)
+    observer=NativeMissionObservation(World(),specification,rollout/'mission-evaluation')
+    assert not observer.completed
+    (rollout/'manifest.json').write_text(json.dumps(dict(status='failed',error='KeyboardInterrupt')))
+    (root/'state.json').write_text(json.dumps(dict(status='stopped_for_diagnosis',cases=[dict(
+        id=case,output=str(root/'runs'/case),status='running',physical_task_score=None)])))
+    source=rollout/'mission-evaluation/state-snapshots.jsonl';before=source.read_bytes()
+    result=settle(root,case,'operator explicitly ended the unfinished physical task')
+    assert result['validity']=='valid' and result['total_score']==50 and result['success'] is False
+    assert result['actions']['done']['score']==100 and result['actions']['unfinished']['score']==0
+    assert result['operator_confirmed_failure'] is True and source.read_bytes()==before
+    assert (rollout/'manifest.before-operator-stop.json').is_file()
+    with pytest.raises(ValueError,match='settled'):settle(root,case,'repeat')

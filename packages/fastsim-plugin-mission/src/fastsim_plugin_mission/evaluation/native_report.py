@@ -27,6 +27,7 @@ def export_case(directory,case,*,image=True,browser_config=None):
         html=html.replace('href="'+name+'"','href="../../'+name+'"')
     atomic_bytes(folder/'dashboard.html',html.encode())
     summary=status['batch'];specs={r['id']:ui.read(root/(r['id']+'.specification.json')) for r in group}
+    specs={key:value for key,value in specs.items() if 'atoms' in value}
     write_json(root/'summary.json',summary);export_report(root,summary,dict(evaluation_mode='model_inference',specs=specs))
     for filename,records in [('episodes.csv',summary.get('episodes',[])),('atomic-summary.csv',list(summary.get('atomic_tasks',{}).values())),('atomic-results.csv',[dict(episode_id=e['episode_id'],sample_id=e['sample_id'],**a) for e in summary.get('episodes',[]) for a in e.get('actions',{}).values()])]:
         keys=list(dict.fromkeys(k for record in records for k in record));stream=io.StringIO(newline='');writer=csv.DictWriter(stream,fieldnames=keys);writer.writeheader()

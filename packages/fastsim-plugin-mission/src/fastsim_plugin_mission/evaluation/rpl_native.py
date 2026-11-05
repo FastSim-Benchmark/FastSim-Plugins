@@ -18,7 +18,7 @@ from .artifacts import write_json
 from .atomic import AtomicEvaluator
 from .completion_policy import physical_completion
 from .models import AttachmentFact, EvaluationSnapshot, EvidenceStamp, JointFact, PoseFact
-from .snapshot_log import encode_snapshot
+from .snapshot_log import encode_snapshot, encode_catalog
 
 
 def _identity(path):
@@ -52,6 +52,8 @@ class NativeMissionObservation:
             self.geometry = NativeGeometryEvidence(world, plan, self.run_id, self.origin_tick, self.origin_time, self.spec['atoms'])
             self.catalog = self.geometry.current.scene_catalog
             self.engine = AtomicEvaluator(self.spec, self.catalog)
+            # Persist the real mapped joint/link catalog for audited prefix settlement.
+            write_json(self.output/'scene-catalog.json', json.loads(encode_catalog(self.catalog)))
             write_json(self.output/'scoring-bindings.json', dict(
                 authority='native planning.scene@2 + Core mapper',
                 links=[dict(entity_id=l.entity_id,link_id=l.link_id,authored_name=l.authored_name)

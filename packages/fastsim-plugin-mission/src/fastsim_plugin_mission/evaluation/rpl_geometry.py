@@ -27,7 +27,11 @@ class NativeGeometryEvidence:
             max_decoded_resource_bytes=64*1024*1024,supports_structural_deltas=False,supports_transform_deltas=False)
         self.refresh()
         self.scene=SimpleNamespace(catalog=lambda:self.current.scene_catalog,state=lambda:self.current.scene_state)
-        self.source=SceneQueryEvaluationSource(self.scene,expected_run_id=run_id)
+        # This is a synchronous owner-thread cut, not an asynchronous cache.
+        # Judge freshness at its publication time; fence the native tick below.
+        # CPU/GPU scheduling delays must not expire a world that cannot advance.
+        self.source=SceneQueryEvaluationSource(self.scene,expected_run_id=run_id,
+            clock_ns=lambda: self.current.scene_state.captured_monotonic_ns)
         self.reader=PlaceSurfaceReader(self,atoms,expected_run_id=run_id,expected_plan_digest=plan.digest)
         asyncio.run(self.reader.prepare())
     def refresh(self):
@@ -55,9 +59,12 @@ class NativeGeometryEvidence:
         except BaseException:lease.close();raise
         return SimpleNamespace(descriptor=descriptor,read=lease.read,close=lease.close)
     def snapshot(self):
+        before=self.world.tick
         self.refresh()
         # Geometry and scene values all originate from this same frozen cut.
         snapshot=asyncio.run(self.source.snapshot())
         evidence=self.reader.read(self.current.scene_catalog,self.current.scene_state,
                                  self.current.frame_catalog,self.current.frame_transforms)
+        if self.world.tick!=before:
+            raise ValueError('Native geometry cut advanced during evaluation')
         return replace(snapshot,surface_evidence=evidence)
