@@ -39,6 +39,13 @@ class DoorRevalidationRequired(Exception):
 
 
 @dataclass(frozen=True, slots=True)
+class _SingleDoorCommandCheckpoint:
+    owner: Any
+    values: dict[str, Any]
+    velocity: Any
+
+
+@dataclass(frozen=True, slots=True)
 class _EntryCommandTransaction:
     policy_checkpoint: Any
     tracker_checkpoint: Any
@@ -587,6 +594,27 @@ class RevoluteDoorExecution:
         prefix = "single" if self.single_grasp_tracking else "serial_pull"
         self.diagnostics.update({f"{prefix}_grasp_deflection_rad": deflection,
                                  f"{prefix}_compliance_lead_rad": self._single_compliance_lead})
+
+    def _checkpoint_single_command(self) -> _SingleDoorCommandCheckpoint | None:
+        if self.closed or not self.single_grasp_tracking or self.solver is None:
+            return None
+        names = (
+            "command_q", "goal", "_last_timestamp", "_last_angle", "_single_angle_bias",
+            "_single_compliance_lead", "_single_terminal_world", "_single_terminal_since",
+            "_single_terminal_low", "_single_terminal_high", "_single_terminal_samples",
+        )
+        return _SingleDoorCommandCheckpoint(
+            self, {name: copy(getattr(self, name)) for name in names},
+            self.solver.checkpoint_command_history(),
+        )
+
+    def _restore_single_command(self, checkpoint: _SingleDoorCommandCheckpoint) -> None:
+        """Only the Host's drained, rejected, zero-applied command may be undone."""
+        if checkpoint.owner is not self or self.closed or not self.single_grasp_tracking:
+            raise RuntimeError("single door command checkpoint lost its execution owner")
+        self.solver.restore_command_history(checkpoint.velocity)
+        for name, value in checkpoint.values.items():
+            setattr(self, name, copy(value))
 
     def step(self, state: WholeBodyState) -> WholeBodyCommand | _UnsubmittedDoorEntryCommand:
         if self._reference_window_transaction is not None:

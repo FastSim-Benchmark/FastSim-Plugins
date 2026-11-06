@@ -191,6 +191,20 @@ class _NumericalExecution:
             raise RuntimeError("wholebody execution is closed")
         self.solver.reset(posture=posture)
 
+    def checkpoint_command_history(self) -> Any:
+        if self.closed:
+            raise RuntimeError("wholebody execution is closed")
+        return self.solver.previous.copy()
+
+    def restore_command_history(self, previous: Any) -> None:
+        """Discard a zero-applied proposal without resetting posture or geometry."""
+        import numpy as np
+
+        if self.closed or previous.shape != self.solver.previous.shape or not np.all(np.isfinite(previous)):
+            raise RuntimeError("invalid wholebody command history checkpoint")
+        self.solver.previous = previous.copy()
+        self.solver.solver.warm_start(x=previous, y=np.zeros(self.solver.row_capacity))
+
     def step(self, problem: WholeBodyProblem) -> Any:
         if self.closed:
             raise RuntimeError("wholebody execution is closed")

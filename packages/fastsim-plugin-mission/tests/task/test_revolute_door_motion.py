@@ -307,6 +307,30 @@ def test_measured_completion_stops_without_further_commands(native_backend):
         execution.step(state(0.8, 0.7))
 
 
+def test_zero_applied_single_command_restores_drive_and_velocity_history(native_backend):
+    import numpy as np
+
+    execution = start_door(native_backend, decode_motion(document(), "$.motion"))
+    assert execution._checkpoint_single_command() is None
+    execution.step(state())
+    checkpoint = execution._checkpoint_single_command()
+    original_anchor = execution.ee_in_door.copy()
+    solver = execution.solver
+    execution.step(state(0., .3))
+    assert not np.array_equal(execution.command_q, checkpoint.values["command_q"])
+    assert not np.array_equal(solver.solver.previous, checkpoint.velocity)
+    execution._restore_single_command(checkpoint)
+    assert execution.solver is solver and not execution.closed
+    np.testing.assert_array_equal(execution.command_q, checkpoint.values["command_q"])
+    np.testing.assert_array_equal(solver.solver.previous, checkpoint.velocity)
+    np.testing.assert_array_equal(execution.ee_in_door, original_anchor)
+    assert execution.goal.last_timestamp == checkpoint.values["goal"].last_timestamp
+    with pytest.raises(RuntimeError, match="owner"):
+        execution._restore_single_command(replace(checkpoint, owner=object()))
+    assert not execution.step(state(0., .5)).done
+    execution.close()
+
+
 def test_sequential_executions_reuse_prepared_model_and_osqp(native_backend):
     motion = decode_motion(document(), "$.motion")
     robot, solver = native_backend._robot, native_backend._solver

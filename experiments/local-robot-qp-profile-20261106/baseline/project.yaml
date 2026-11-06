@@ -1,0 +1,24 @@
+schema: fastsim-project/1
+installed_packages: false
+offline: true
+backend_capabilities:
+  isaaclab:
+  - scene.command.attachment@1
+registries:
+- name: mission
+  path: /home/ubuntu/desktop/optimize/qp_optimize/optimization/github-door-lead-calibration-20261105/packages/fastsim-plugin-mission/src/fastsim_plugin_mission/catalog/index.yaml
+- name: record
+  path: /home/ubuntu/desktop/optimize/qp_optimize/FastSim-Plugins/packages/fastsim-plugin-record/src/fastsim_plugin_record/catalog/index.yaml
+- name: our-robot
+  path: /home/ubuntu/desktop/optimize/qp_optimize/baseline/config/components/index.yaml
+- name: peer-scene
+  path: /home/ubuntu/desktop/optimize/qp_optimize/optimization/s3-single-room-1d-control30-20261105/handoff-tests/components-index.yaml
+- name: replay
+  path: /home/ubuntu/desktop/optimize/qp_optimize/FastSim-Plugins/packages/fastsim-plugin-replay/src/fastsim_plugin_replay/catalog/index.yaml
+trusted_roots:
+- /home/ubuntu/desktop/optimize/qp_optimize
+- /home/ubuntu/desktop/robot-assets-oss-20261019
+- /home/ubuntu/desktop/robot-assets-oss-20261019/type1-binding
+- /home/ubuntu/desktop/fastsim_benchmark_project_20260902/.fastsim-select/geometry-cache/acquired/oss_20261015_shortlist_r02/objects/lightwheelai/refrigerator/fridge
+- /home/ubuntu/desktop/data/scene0921/indoor_collection/interior/home_2bed_3/scene011
+- /home/ubuntu/desktop/optimize/qp_optimize/optimization/s3-single-room-1d-control30-20261105

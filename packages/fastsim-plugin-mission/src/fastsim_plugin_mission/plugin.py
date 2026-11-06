@@ -6046,6 +6046,7 @@ class MissionPlugin:
         release_reference_owner = object()
         secondary_binding = None
         step_budget = max(1, math.ceil(self._motion_timeout_s / config.dt))
+        single_stale_retries = 0
         try:
             for step in range(step_budget + 1):
                 async with AsyncExitStack() as resources:
@@ -6248,6 +6249,8 @@ class MissionPlugin:
                             # this fatal outcome as data until its evidence is sent.
                             return _RejectedDoorPreflight(preflight_error, diagnostics)
 
+                    checkpoint_single = getattr(execution, "_checkpoint_single_command", None)
+                    single_checkpoint = checkpoint_single() if checkpoint_single is not None else None
                     command_started_at = time.perf_counter()
                     command = await self._run_retained_thread(
                         f"wholebody-step:{ordinal}:{step}", advance_door, execution, state,
@@ -6510,6 +6513,36 @@ class MissionPlugin:
                                 raise
                             if step == 0:
                                 raise _WholeBodyStartStale(error) from error
+                            if single_checkpoint is not None and isinstance(error, _UnappliedSealedCaptureStale):
+                                if single_stale_retries == _CAPTURE_STALE_RETRY_LIMIT:
+                                    raise
+                                if (self._session is not session
+                                        or (self._run_id, self._plan_digest) != (view.run_id, view.plan_digest)
+                                        or target.descriptor not in view.targets):
+                                    raise PluginContractError("single door retry lost its Run, plan, session or grant") from error
+                                previous = capture.physical_positions(execution._command_positions(
+                                    single_checkpoint.values["command_q"], state,
+                                ))
+                                applied = self._control_references.positions(
+                                    view.run_id, view.generation, session.session_id, target.entity_id,
+                                )
+                                if any(name not in applied or not math.isclose(
+                                    previous[name], applied[name], rel_tol=0., abs_tol=1e-10,
+                                ) for name in target.joint_ids):
+                                    raise PluginContractError("single door retry lost its acknowledged drive reference") from error
+                                await self._run_retained_thread(
+                                    f"wholebody-discard-unapplied:{ordinal}:{step}",
+                                    execution._restore_single_command, single_checkpoint,
+                                )
+                                single_stale_retries += 1
+                                self._publish("mission.revolute_door.command_discarded", {
+                                    "ordinal": ordinal, "motion": motion.name, "control_steps": step,
+                                    "capture_id": view.capture_id, "sim_tick": view.publication.sim_tick,
+                                    "reason": "unapplied_sealed_capture_stale", "sdk_zero_applied": True,
+                                    "next": "fresh_capture_and_solve", "consecutive_retries": single_stale_retries,
+                                })
+                                entry_deferred = True
+                                break
                             if (not execution.serial_handoff
                                     or not isinstance(error, _UnappliedSealedCaptureStale)
                                     or freshness_attempt == _CAPTURE_STALE_RETRY_LIMIT):
@@ -6759,6 +6792,7 @@ class MissionPlugin:
                         if physical_window is not None:
                             self._control_references.invalidate(chunk)
                         raise PluginContractError("wholebody segment did not complete with a measured observation")
+                    single_stale_retries = 0
                     if physical_window is not None:
                         self._acknowledge_reference_window(
                             execution, session, chunk, result, target=target,

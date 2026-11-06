@@ -1,0 +1,60 @@
+{
+  "run_directory": "/home/ubuntu/desktop/optimize/qp_optimize/optimization/s3-single-room-1d-control30-20261105/all-local/run-05",
+  "task_outcome": "succeeded",
+  "benchmark_status": "stopped",
+  "application_failures": [],
+  "final_opening_degrees": 59.74389006634414,
+  "goal_reached": true,
+  "qp_progress_samples": 123,
+  "stale_zero_applied_commands_discarded": 6,
+  "max_consecutive_stale_retries": 3,
+  "grasp_retained_all_samples": true,
+  "grasp_error_max_m": 0.011459604155216133,
+  "robot_and_parameters_byte_identical_to_run04": true,
+  "runtime": {
+    "launch_profile": "headless",
+    "physics_hz": 60,
+    "control_hz": 30,
+    "physics_profile": "accurate",
+    "physics_activation": {
+      "mode": "proximity",
+      "radius_m": 3.0,
+      "update_hz": 5,
+      "hysteresis_m": 0.75
+    },
+    "seed": 5,
+    "sensor_hz": {
+      "sensors.overview.camera.rgb": 15,
+      "sensors.overview.camera.intrinsics": 15,
+      "sensors.overview.camera.extrinsics.translation": 15,
+      "sensors.overview.camera.extrinsics.quaternion_xyzw": 15,
+      "sensors.detail.camera.rgb": 15,
+      "sensors.detail.camera.intrinsics": 15,
+      "sensors.detail.camera.extrinsics.translation": 15,
+      "sensors.detail.camera.extrinsics.quaternion_xyzw": 15
+    }
+  },
+  "wall_s": 337.89274835400283,
+  "opening_sim_time_s": 55.50000000000001,
+  "source_sha256": {
+    "src/fastsim_plugin_mission/plugin.py": "7781f4d8929d41684250dea2bad6ffb199350587defc7c51213da7b5b9fd0eba",
+    "src/fastsim_plugin_mission/task/motions/door_execution.py": "2603673dda20e8c0c2ea21e608b01305770b3660c878205b3108fa74a1e98dec",
+    "src/fastsim_plugin_mission/task/unisolver/backends/wholebody_qp/backend.py": "6462aed3f363ee17bde368a333f536883ac849fdbdb3637f75d413bd146dfbf2"
+  },
+  "validation": {
+    "relevant_tests": "199 passed,25 deselected",
+    "native_checkpoint_tests": "147 passed",
+    "targeted_stale_cases": "14 passed,63 deselected",
+    "additional_serial_control_tests": "4 passed,23 failed; identical result using unmodified HEAD package snapshot",
+    "existing_full_runtime_tests": "14 cases require missing optional fastsim-kinematics>=0.1.3; outside current single-door execution"
+  },
+  "video": "/home/ubuntu/desktop/optimize/qp_optimize/optimization/s3-single-room-1d-control30-20261105/all-local/local-robot-qp-opening-clear.mp4",
+  "fix_present_in_primary": true,
+  "primary_note": "The fix patch is applied to the primary checkout; unrelated pre-existing local changes are preserved, so complete source files differ from the isolated simulation source.",
+  "original_camera_video": "/home/ubuntu/desktop/optimize/qp_optimize/optimization/s3-single-room-1d-control30-20261105/all-local/local-robot-qp-opening-fixed.mp4",
+  "video_render": {
+    "report": "/home/ubuntu/desktop/optimize/qp_optimize/optimization/s3-single-room-1d-control30-20261105/all-local/replay-clear-01/report.json",
+    "completed": true,
+    "scope": "Read-only replay of the original render-state recording, external camera framing changed only; no new physics or planning."
+  }
+}
