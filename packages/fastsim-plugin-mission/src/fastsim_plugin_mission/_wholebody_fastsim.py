@@ -82,6 +82,7 @@ class WholeBodyCapture:
         self.identity: tuple[str, int, str] | None = None
         self.root: Any = None
         self.swept_obstacle_names: tuple[str, ...] = ()
+        self._door_descendant_guard = None
         self._planar_joints: tuple[str, ...] = ()
         self._planar_mapping: PlanarMapping | None = None
         self._obstacle_window = BaseObstacleWindow()
@@ -104,6 +105,7 @@ class WholeBodyCapture:
         self._planar_joints = planar_joints
         self._planar_mapping = None
         self.root = None
+        self._door_descendant_guard = None
 
     def _validate_robot_collision_exemptions(self, entries: tuple[GeometryCatalogEntry, ...]) -> None:
         if bool(self.motion.robot_collision_exempt_objects) != bool(self._robot_collision_exempt_entities):
@@ -477,6 +479,34 @@ class WholeBodyCapture:
             if extended == swept_links:
                 break
             swept_links = extended
+        if self.config.full_trajectory_duration_s and self.motion.handoff is None:
+            # A passive knob can inherit the door's world motion even though its
+            # mounting joint is revolute. Keep its native geometry in the sweep;
+            # admit the rigid approximation only while relative motion is small.
+            from ._door_descendants import DoorDescendantGuard
+            descendants = set(swept_links)
+            while True:
+                extended = descendants | {item.child_link_id for item in door_art.joints
+                                          if item.parent_link_id in descendants}
+                if extended == descendants:
+                    break
+                descendants = extended
+            collision_links = {entry.link_id for entry in self.entries
+                               if entry.entity_id == self.door_entity}
+            attached = (descendants-swept_links) & collision_links
+            if attached:
+                if self._door_descendant_guard is None:
+                    self._door_descendant_guard = DoorDescendantGuard(self.config)
+                parent = link_states.get(door_link.link_id)
+                for child_id in sorted(attached):
+                    child_state = link_states.get(child_id)
+                    if (parent is None or child_state is None
+                            or parent.twist.frame_id != world or child_state.twist.frame_id != world):
+                        raise PluginContractError('door descendant requires coherent world link states')
+                    self._door_descendant_guard.observe(
+                        child_id, link_pose(door_link.link_id), link_pose(child_id),
+                        parent.twist, child_state.twist)
+                swept_links = descendants
         transforms = view.geometry_transforms
         if transforms is None or self.entries is None:
             raise PluginContractError("wholebody geometry was not prepared")

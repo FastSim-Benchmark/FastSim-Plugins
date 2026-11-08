@@ -196,6 +196,7 @@ class RevoluteDoorExecution:
         self._single_terminal_since: float | None = None
         self._single_terminal_low = self._single_terminal_high = 0.
         self._single_terminal_samples = 0
+        self._full_terminal_feedback = None
         from .grasp_contact import GraspContactWitness
 
         self._contact_witness = GraspContactWitness(robot, motion.contact, config.alignment_tolerance_m)
@@ -609,14 +610,19 @@ class RevoluteDoorExecution:
         )
 
     def _restore_single_command(self, checkpoint: _SingleDoorCommandCheckpoint) -> None:
-        """Only the Host's drained, rejected, zero-applied command may be undone."""
+        """Undo an unpublished proposal or a drained, rejected zero-applied command."""
         if checkpoint.owner is not self or self.closed or not self.single_grasp_tracking:
             raise RuntimeError("single door command checkpoint lost its execution owner")
         self.solver.restore_command_history(checkpoint.velocity)
         for name, value in checkpoint.values.items():
             setattr(self, name, copy(value))
 
-    def step(self, state: WholeBodyState) -> WholeBodyCommand | _UnsubmittedDoorEntryCommand:
+    def step(
+        self, state: WholeBodyState, *, close_on_done: bool = True,
+    ) -> WholeBodyCommand | _UnsubmittedDoorEntryCommand:
+        # A pipelined host may need to confirm completion from an observation
+        # after its in-flight predecessor has ended. It owns close() in finally
+        # and retains the unpublished completion checkpoint until then.
         if self._reference_window_transaction is not None:
             raise RuntimeError("reference window requires its actual application result before stepping")
         if self._entry_transaction is not None:
@@ -658,7 +664,7 @@ class RevoluteDoorExecution:
                 scope.close()
         if isinstance(result, _UnsubmittedDoorEntryCommand):
             return result
-        if result.done:
+        if result.done and close_on_done:
             self.close()
         return result
 
@@ -2086,12 +2092,14 @@ class RevoluteDoorExecution:
                 )
                 self.handoff.held_positions = dict(self._held_positions)
                 self.handoff.transfer_factory = self._timed_transfer
+            from .single_grasp_acceptance import SINGLE_GRASP_ANGLE_TOLERANCE
             self.goal = RevoluteMotion(
                 state.measured_angle,
                 self.motion.door.target_angle_rad,
                 # Single-grasp progress has an explicit nominal arc budget;
                 # geometry and joint-rate envelopes remain independent caps.
                 lookahead=.03 if self.single_grasp_tracking else .015,
+                tolerance=SINGLE_GRASP_ANGLE_TOLERANCE,
             )
         # The native detector owns completion and timestamp freshness. Its
         # fixed-lookahead return is unused: the reference below is adaptive.
@@ -2100,10 +2108,6 @@ class RevoluteDoorExecution:
             self.handoff.goal_tolerance = self.goal.tolerance
         contact_witness = self._contact_witness.observe(state.obstacles)
         pushing = self.push_contact is not None
-        if not pushing and (self.handoff is None or self.handoff.phase in {"pull", "settle"}) and float(
-            axis @ (current.rotation @ self.hinge_in_tool)
-        ) < np.cos(self.config.alignment_tolerance_rad) - 1e-12 and not contact_witness["retained"]:
-            raise RuntimeError("door-axis inclination drift exceeds the model alignment tolerance")
         # Freeze this relation once. Re-capturing it every step would hide slip
         # and move the reference away from the physical door's measured motion.
         reference_point = door.act(self.ee_in_door)
@@ -2134,11 +2138,9 @@ class RevoluteDoorExecution:
         if self.push_contact is not None:
             self.diagnostics["push_contact"] = self.push_contact.diagnostics
         if not pushing and (self.handoff is None or self.handoff.phase in {"pull", "settle"}):
-            if contact_witness["established"]:
-                if not contact_witness["retained"]:
-                    raise RuntimeError("revolute_door lost established opposing grasp contacts")
-            elif grasp_error > self.config.alignment_tolerance_m:
-                raise RuntimeError(f"revolute_door captured EE/door position drifted: {grasp_error:.6f} m")
+            from .single_grasp_acceptance import validate_grasp_observation
+            validate_grasp_observation(contact_witness,
+                float(axis @ (current.rotation @ self.hinge_in_tool)), grasp_error, self.config)
         secondary = self.secondary_goal
         secondary_error = (
             None
@@ -2186,37 +2188,29 @@ class RevoluteDoorExecution:
             raise RuntimeError("wholebody command tracking error exceeds its configured bound")
         remaining = self.motion.door.target_angle_rad - state.measured_angle
         if self.single_grasp_tracking:
+            from .single_grasp_acceptance import TerminalWindow, update_terminal_window
             within_goal = abs(remaining) <= self.goal.tolerance
             if not within_goal:
                 self._single_terminal_world = None
-                self._single_terminal_since = None
-                self._single_terminal_samples = 0
-            else:
-                if self._single_terminal_world is None:
-                    # Hold the measured physical tool pose while retaining the
-                    # existing actuator preload through normal QP integration.
-                    self._single_terminal_world = root*current
-                radius = max(self.config.alignment_tolerance_m,
-                             float(np.linalg.norm(np.cross(axis, reference_point-hinge.translation))))
-                angular_room = .1*min(self.goal.tolerance, self.config.alignment_tolerance_rad,
-                                      self.config.alignment_tolerance_m/radius)
-                low = min(self._single_terminal_low, state.measured_angle)
-                high = max(self._single_terminal_high, state.measured_angle)
-                if self._single_terminal_since is None or high-low > angular_room:
-                    self._single_terminal_since = state.timestamp
-                    self._single_terminal_low = self._single_terminal_high = state.measured_angle
-                    self._single_terminal_samples = 1
-                else:
-                    self._single_terminal_low, self._single_terminal_high = low, high
-                    self._single_terminal_samples += 1
+            elif self._single_terminal_world is None:
+                self._single_terminal_world = root*current
+            radius = float(np.linalg.norm(np.cross(axis, reference_point-hinge.translation)))
+            terminal, terminal_done = update_terminal_window(
+                TerminalWindow(self._single_terminal_since, self._single_terminal_low,
+                               self._single_terminal_high, self._single_terminal_samples),
+                timestamp=state.timestamp, angle=state.measured_angle,
+                target=self.motion.door.target_angle_rad, tolerance=self.goal.tolerance,
+                radius=radius, config=self.config)
+            self._single_terminal_since = terminal.since
+            self._single_terminal_low, self._single_terminal_high = terminal.low, terminal.high
+            self._single_terminal_samples = terminal.samples
             self.diagnostics.update({
                 "single_angle_error_rad": remaining,
                 "single_angle_bias_rad": self._single_angle_bias,
                 "single_terminal_hold": self._single_terminal_world is not None,
                 "single_terminal_samples": self._single_terminal_samples,
             })
-            if (self._single_terminal_since is not None and self._single_terminal_samples >= 3
-                    and state.timestamp-self._single_terminal_since+1e-12 >= max(.5, 5*self.config.dt)):
+            if terminal_done:
                 # The native angle detector is latched; completion here instead
                 # requires this fresh, in-band, stationary observation window.
                 return WholeBodyCommand(
@@ -2288,6 +2282,14 @@ class RevoluteDoorExecution:
             target = RevolutePath(hinge.translation, axis, grasp_pose).pose(delta)
             if self.single_grasp_tracking and self._single_terminal_world is not None:
                 target = root.inverse()*self._single_terminal_world
+        if self._full_terminal_feedback is not None:
+            # Once inside the shared angle band, retain the original stable
+            # tool hold. Chasing the exact centre moves an already acceptable
+            # grasp while the stationary window is trying to establish itself.
+            feedback_active = self._single_terminal_world is None
+            self.diagnostics['full_terminal_feedback_active'] = feedback_active
+            if feedback_active:
+                target = root.inverse()*self._full_terminal_feedback.target(state, root*current)
         point_tasks = (
             ()
             if secondary is None

@@ -603,3 +603,35 @@ def test_mesh_batch_requires_the_public_batch_capture_extension():
     capture = object.__new__(WholeBodyCapture)
     with pytest.raises(PluginContractError, match="public batch capture lease"):
         asyncio.run(capture._mesh_shapes(SimpleNamespace(), ()))
+
+
+def test_full_trajectory_includes_quiet_articulated_door_child_but_not_sibling(coherent_door_capture):
+    capture, view, _ = coherent_door_capture
+    capture.config = replace(capture.config, full_trajectory_duration_s=20.)
+    capture.begin_motion(replace(capture.motion, handoff=None, secondary_ee=None, secondary_frame=None), ())
+    panel = view.scene_catalog.links[-1]; parent_state = view.scene_state.link_states[-1]
+    extras = tuple(SimpleNamespace(link_id=n, entity_id='door', authored_name=n, frame_id=f'frame-{n}')
+                   for n in ('knob', 'sibling'))
+    view.scene_catalog.links += extras
+    view.scene_catalog.articulations[-1].joints += tuple(SimpleNamespace(
+        authored_name=f'{n}-hinge', child_link_id=n,
+        parent_link_id=panel.link_id if n=='knob' else 'body', joint_type='revolute')
+        for n in ('knob', 'sibling'))
+    world_twist = SimpleNamespace(frame_id='world', linear_m_s=(0., .02, 0.), angular_rad_s=(0., 0., .1))
+    parent_state.twist = world_twist
+    view.scene_state.link_states += tuple(SimpleNamespace(link_id=e.link_id,
+        pose=parent_state.pose, twist=world_twist) for e in extras)
+    template=view.geometry_catalog.entries[-2]
+    geometries=tuple(SimpleNamespace(**{**vars(template),'geometry_id':f'geometry-{e.link_id}',
+                                       'link_id':e.link_id}) for e in extras)
+    view.geometry_catalog.entries += geometries
+    view.geometry_transforms.transforms += tuple(SimpleNamespace(geometry_id=e.geometry_id,
+        world_pose=parent_state.pose) for e in geometries)
+    asyncio.run(capture.prepare(SimpleNamespace(view=view)))
+    state=capture.state(view)
+    assert 'geometry-knob' in capture.swept_obstacle_names
+    assert 'geometry-sibling' not in capture.swept_obstacle_names
+    assert {'geometry-knob','geometry-sibling'} <= {o.name for o in state.obstacles}
+    view.scene_state.link_states[-2].twist=SimpleNamespace(frame_id='world',linear_m_s=(0.,.03,0.),angular_rad_s=(0.,0.,.1))
+    with pytest.raises(PluginContractError,match='moves independently'):
+        capture.state(view)

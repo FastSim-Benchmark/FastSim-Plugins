@@ -54,8 +54,36 @@ class WholeBodyQPConfig:
     geometry_backend: str = "cpu"
     geometry_device: str | None = None
     tool_frames: tuple[str, ...] = ()
+    velocity_smoothing_scale: float = 1.0
+    pipelined_execution: bool = False
+    continuation_horizon_s: float = 0.0
+    full_trajectory_duration_s: float = 0.0
+    full_trajectory_knots: int = 61
 
     def __post_init__(self) -> None:
+        if (isinstance(self.full_trajectory_duration_s, bool)
+                or not isinstance(self.full_trajectory_duration_s, (int, float))
+                or not math.isfinite(self.full_trajectory_duration_s)
+                or not 0 <= self.full_trajectory_duration_s <= 120):
+            raise ValueError("full_trajectory_duration_s must be finite in [0, 120]")
+        if type(self.full_trajectory_knots) is not int or not 5 <= self.full_trajectory_knots <= 241:
+            raise ValueError("full_trajectory_knots must be an integer in [5, 241]")
+        if self.full_trajectory_duration_s and (self.pipelined_execution or self.continuation_horizon_s):
+            raise ValueError("full trajectory cannot also use pipeline or continuation")
+        if (isinstance(self.continuation_horizon_s, bool)
+                or not isinstance(self.continuation_horizon_s, (int, float))
+                or not math.isfinite(self.continuation_horizon_s)
+                or not 0. <= self.continuation_horizon_s <= .1):
+            raise ValueError("continuation_horizon_s must be in [0, 0.1]")
+        if self.continuation_horizon_s and not self.pipelined_execution:
+            raise ValueError("short continuation requires pipelined_execution")
+        if type(self.pipelined_execution) is not bool:
+            raise ValueError("pipelined_execution must be a boolean")
+        if (isinstance(self.velocity_smoothing_scale, bool)
+                or not isinstance(self.velocity_smoothing_scale, (int, float))
+                or not math.isfinite(self.velocity_smoothing_scale)
+                or self.velocity_smoothing_scale < 0):
+            raise ValueError("velocity_smoothing_scale must be finite and nonnegative")
         tools = tuple(self.tool_frames)
         if tools and (self.tool_frame not in tools or len(set(tools)) != len(tools)
                       or any(not isinstance(frame, str) or not frame or frame != frame.strip() for frame in tools)):

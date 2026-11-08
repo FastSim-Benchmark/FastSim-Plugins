@@ -6100,6 +6100,7 @@ class MissionPlugin:
                                 capture.robot,
                                 numerical,
                                 SolverConfig(
+                                    velocity_smoothing_scale=config.velocity_smoothing_scale,
                                     joint_motion={
                                         key: JointMotion(**dict(value)) for key, value in config.joint_motion.items()
                                     }
@@ -6180,6 +6181,36 @@ class MissionPlugin:
                             secondary_goals=tuple(anchor.compose(goal) for goal in secondary_binding[1]),
                         )
                     assert execution is not None
+                    if config.full_trajectory_duration_s:
+                        from ._single_door_full_trajectory import run_single_door_full_trajectory
+
+                        return await run_single_door_full_trajectory(
+                            self, execution=execution, capture=capture, target=target, motion=motion,
+                            declaration=declaration, config=config, session=session, ordinal=ordinal,
+                            attempt=attempt, initial_revalidation=revalidation, initial_state=state,
+                            initial_resources=resources, step_budget=step_budget,
+                            collision_exempt_entities=collision_exempt_entities,
+                        )
+                    if config.continuation_horizon_s:
+                        from ._single_door_continuation import run_single_door_continuation
+
+                        return await run_single_door_continuation(
+                            self, execution=execution, capture=capture, target=target, motion=motion,
+                            declaration=declaration, config=config, session=session, ordinal=ordinal,
+                            attempt=attempt, initial_revalidation=revalidation, initial_state=state,
+                            initial_resources=resources, step_budget=step_budget,
+                            collision_exempt_entities=collision_exempt_entities,
+                        )
+                    if config.pipelined_execution:
+                        from ._single_door_pipeline import run_single_door_pipeline
+
+                        return await run_single_door_pipeline(
+                            self, execution=execution, capture=capture, target=target, motion=motion,
+                            declaration=declaration, config=config, session=session, ordinal=ordinal,
+                            attempt=attempt, initial_revalidation=revalidation, initial_state=state,
+                            initial_resources=resources, step_budget=step_budget,
+                            collision_exempt_entities=collision_exempt_entities,
+                        )
                     grasp_reference_captured = False
                     if execution.serial_handoff:
                         execution.handoff.swept_obstacle_names = capture.swept_obstacle_names
@@ -9719,6 +9750,7 @@ class MissionPlugin:
         *,
         planning_submission: object,
         motion_name: str,
+        on_admitted: Callable[[], None] | None = None,
     ) -> ChunkResult:
         submit_task = asyncio.create_task(session.submit(chunk, planning_submission=planning_submission))
         try:
@@ -9781,6 +9813,8 @@ class MissionPlugin:
                 f"Mission arm authority admission failed: {type(error).__name__}: {error}"
             ) from error
         try:
+            if on_admitted is not None:
+                on_admitted()
             result = await submission.wait_result_async(self._motion_timeout_s)
             self._control_references.record(chunk, result)
         except BaseException:

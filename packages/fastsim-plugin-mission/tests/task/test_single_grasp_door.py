@@ -194,7 +194,8 @@ def test_terminal_hold_requires_fresh_stationary_window_and_recovers_after_leavi
         assert not execution.step(replace(observed, timestamp=time, measured_angle=angle)).done
     assert execution.goal.done, "The native detector is latched but must not bypass the window."
     bias = execution.diagnostics["single_angle_bias_rad"]
-    assert not execution.step(replace(observed, timestamp=1.4, measured_angle=target-.012)).done
+    assert not execution.step(replace(observed, timestamp=1.4,
+        measured_angle=target-1.25*execution.goal.tolerance)).done
     assert not execution.diagnostics["single_terminal_hold"]
     assert execution.diagnostics["single_angle_bias_rad"] != bias
     assert not execution.step(replace(observed, timestamp=1.5, measured_angle=target)).done
@@ -220,9 +221,10 @@ def test_terminal_hold_rejects_small_persistent_in_band_oscillation(single_grasp
 def test_delayed_capture_integrates_one_config_interval_and_duplicate_cannot_reintegrate(single_grasp):
     _, execution, observed, _ = single_grasp
     execution.step(observed)
-    near = replace(observed, timestamp=50., measured_angle=execution.motion.door.target_angle_rad-.01)
+    error = 1.25*execution.goal.tolerance
+    near = replace(observed, timestamp=50., measured_angle=execution.motion.door.target_angle_rad-error)
     assert not execution.step(near).done
-    expected = min(1., 4*execution.config.dt)*.01
+    expected = min(1., 4*execution.config.dt)*error
     assert execution.diagnostics["single_angle_bias_rad"] == pytest.approx(expected)
     bias = execution._single_angle_bias
     with pytest.raises(ValueError, match="fresh"):
