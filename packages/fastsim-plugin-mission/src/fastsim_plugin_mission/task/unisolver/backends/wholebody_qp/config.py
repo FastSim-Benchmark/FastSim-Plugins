@@ -59,8 +59,17 @@ class WholeBodyQPConfig:
     continuation_horizon_s: float = 0.0
     full_trajectory_duration_s: float = 0.0
     full_trajectory_knots: int = 61
+    full_trajectory_posture_weights: Mapping[str, float] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        if not isinstance(self.full_trajectory_posture_weights, Mapping):
+            raise ValueError("full_trajectory_posture_weights must be a joint-to-weight mapping")
+        posture = dict(self.full_trajectory_posture_weights)
+        if any(not isinstance(n, str) or not n or n != n.strip()
+               or isinstance(v, bool) or not isinstance(v, (int, float))
+               or not math.isfinite(v) or v < 0 for n, v in posture.items()):
+            raise ValueError("full_trajectory_posture_weights requires exact joint names and finite nonnegative weights")
+        object.__setattr__(self, "full_trajectory_posture_weights", MappingProxyType(posture))
         if (isinstance(self.full_trajectory_duration_s, bool)
                 or not isinstance(self.full_trajectory_duration_s, (int, float))
                 or not math.isfinite(self.full_trajectory_duration_s)

@@ -1322,6 +1322,25 @@ and [example batch](examples/evaluation-batch.example.yaml).
 
 ## Experimental whole-trajectory door opening
 
+The optional `wholebody_qp.config.full_trajectory_posture_weights` mapping adds
+a soft reference to the measured joint posture at the start of opening. Its
+trapezoidal weights sum to one along the door arc, so the posture cost does not
+grow with the number of path knots. The default is an empty mapping. The tested
+G2 configuration sets `idx01_body_joint1` through `idx05_body_joint5` to `700.0`;
+base joints are omitted. This is a separate posture cost, not a change to the
+existing base/body/arm motion weights, and does not lock the waist or change
+grasp, collision, or one-degree acceptance checks.
+
+Posture tuning used two development examples (storagefurniture088 and
+refrigerator025). The subsequent 20-asset floor-scene paired evaluation froze
+both controllers and all physical inputs before its 40 runs: the pinned GitHub
+`51a07aec` baseline with acceptance-only one-degree changes passed 8/20; the
+posture-enabled controller passed 19/20; there were no baseline-only successes.
+No controller tuning occurred within that evaluation. These are descriptive
+results for those scenes and grasp poses, not a guarantee for new poses/assets.
+Earlier successful cases were additionally replanned from captured inputs;
+that check was not a repeat of their native simulations.
+
 Keep the existing Mission Blueprint and `revolute_door` API. In the existing
 `wholebody_qp` profile, set `full_trajectory_duration_s: 20.0` and
 `full_trajectory_knots: 61`; keep `pipelined_execution: false`,

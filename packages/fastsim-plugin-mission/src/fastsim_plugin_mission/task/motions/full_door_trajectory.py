@@ -127,14 +127,15 @@ def build_full_door_plan(execution, state, swept_names, period_s, limits):
 
     goals = [swing(a * arc) * anchor for a in grid]
     frame = model.getFrameId(motion.ee)
-    # Whole-path quadratic cost: joint travel + curvature, weighted by the
-    # existing robot preferences. No per-knot terminal velocity conditions.
-    weights = np.sqrt([config.joint_motion.get(n, {}).get("weight", 1.0) for n in names])
-    D1 = sparse.diags([-np.ones(N - 1), np.ones(N - 1)], [0, 1], shape=(N - 1, N))
-    D2 = sparse.diags([np.ones(N - 2), -2 * np.ones(N - 2), np.ones(N - 2)], [0, 1, 2], shape=(N - 2, N))
-    W = sparse.diags(weights)
-    L1, L2 = sparse.kron(D1, W), sparse.kron(D2, W)
-    H = (0.02 * (L1.T @ L1) + 8 * (L2.T @ L2) + 1e-7 * sparse.eye(N * d)).tocsc()
+    # Motion preferences and soft configuration references serve distinct roles.
+    # The posture term is an average over the complete arc, independent of knot
+    # count. It never locks a waist/base joint or replaces geometric validation.
+    from .full_trajectory_cost import trajectory_objective
+    posture_weights = config.full_trajectory_posture_weights
+    unknown_posture = set(posture_weights) - set(robot.independent)
+    if unknown_posture:
+        raise ValueError(f"Unknown posture joints: {sorted(unknown_posture)}")
+    H, posture_linear = trajectory_objective(names, start, N, config.joint_motion, posture_weights)
     planner = BoundedFramePlanner(robot, execution._prepared_solver, config)
     if not moving or not any(o.name in moving for o in state.obstacles):
         raise ValueError("full trajectory requires captured door subtree geometry")
@@ -171,7 +172,7 @@ def build_full_door_plan(execution, state, swept_names, period_s, limits):
             e = err.ravel()[6:]
             penalty = 1e5
             P = H / penalty + (J.T @ J)
-            g = (H @ X.ravel()) / penalty + (J.T @ e)
+            g = (H @ X.ravel() + posture_linear) / penalty + (J.T @ e)
             C = sparse.csc_matrix((0, N*d)); collision_lower = np.empty(0)
             violation = 0.0
             if phase == 'collision':
@@ -302,6 +303,8 @@ def build_full_door_plan(execution, state, swept_names, period_s, limits):
         "optimizer_residual_stop_reference": 2e-5,
         "iteration_budget_per_phase": 80,
         "knots": N,
+        "posture_reference": "opening_start",
+        "posture_weights": dict(posture_weights),
         "free_joints": list(names),
         "variables": N * d,
         "sqp_iterations": sum(iterations.values()),
