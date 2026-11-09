@@ -180,7 +180,13 @@ def export(run, scoring, output, *, cameras=None, physics_hz=60, fps=15, capture
                     m = a.get("metrics", {})
                     v = m.get("position", {}).get("value")
                     err = "—" if v is None else f"{v * 100:.2f} cm"
-                    if a.get("placement_policy") == "position_only/2":
+                    if a.get('placement_policy') == 'container_released_stable/1':
+                        container = m.get('container_containment') or {}
+                        fraction = container.get('inside_fraction')
+                        shown = '未知' if fraction is None else f'{fraction * 100:.1f}%'
+                        release = m.get('release_stability') or {}
+                        text = f'容器内部覆盖 {shown}；稳定 {release.get("stable_s", 0):.2f}/0.75 s；' + ('已松爪' if release.get('released') else '未松爪')
+                    elif a.get("placement_policy") == "position_only/2":
                         tolerance = a.get("rule", {}).get("position_tolerance_m", 0.10)
                         text = f"物体根位置3D误差 {err} / {tolerance * 100:g} cm；仅位置判定"
                     elif a.get("placement_policy") == "root_distance_and_surface_gap/3" or "surface_proximity" in m:
@@ -188,7 +194,8 @@ def export(run, scoring, output, *, cameras=None, physics_hz=60, fps=15, capture
                         gap = surface.get("gap_m")
                         shown = "未知" if gap is None else f"{gap * 1000:.3f} mm"
                         threshold = surface.get("threshold_m", .005)
-                        text = f"位置 {err}；表面间隙 {shown} / {threshold * 1000:g} mm（几何）"
+                        label = "落稳位置" if a.get("placement_policy") == "support_settled_position/4" else "位置"
+                        text = f"{label} {err}；表面间隙 {shown} / {threshold * 1000:g} mm（几何）"
                     elif a.get("placement_policy") == "root_distance_only/2":
                         tolerance = a.get("rule", {}).get("position_tolerance_m", 0.10)
                         text = f"物体根位置3D误差 {err} / {tolerance * 100:g} cm"

@@ -149,8 +149,13 @@ def export_report(output, summary, manifest):
                       "≤5cm/≤8cm/≤10cm分别为100/80/60分，超过10cm为0分。"
                       "对应放置成功时，同源匹配的抓取补记成功、100分，并保留独立抓取诊断。"
                       "翻箱和水果入盘按各自专用物理规则评测。"]
+        if any(atom.get("placement_policy") == "support_settled_position/4" for _, atom in goals):
+            lines += ["", "推导释放目标使用 support_settled_position/4：固定源目标下方的指定承接面，"
+                      "以水平根位置误差与该承接面间隙的欧氏组合距离按5/8/10cm给100/80/60分。"
+                      "不把专家释放时的悬空高度当作落稳根位置；仍要求表面间隙≤5mm、实测松爪后稳定0.75秒，姿态不参与。"
+                      "原始释放目标三维距离和新的距离分量均保留在settled_goal_evidence中。"]
         if any(atom.get("position_only") is True and atom.get("placement_policy") not in {
-                   "root_distance_only/2", "root_distance_and_surface_gap/3", "position_only/2"}
+                   "root_distance_only/2", "root_distance_and_surface_gap/3", "support_settled_position/4", "position_only/2"}
                for _, atom in goals):
             lines += ["", "历史冻结规则：放置按位置误差评分，不检查物体姿态，仍需实测稳定松爪。"]
         lines += ["", "放置目标优先采用源 YAML 显式物体目标；缺少时按源机器人运动学和固定抓取关系推导。"

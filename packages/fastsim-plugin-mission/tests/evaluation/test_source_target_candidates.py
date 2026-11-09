@@ -86,3 +86,14 @@ def test_common_joint_or_absolute_pose_overwrites_conditional_uncertainty(common
         release_ordinal=4, place_motion_ordinal=3,
     )
     assert len(result["goal_candidates"]) == 1 and result["goal_provenance"]["derived"]
+
+
+def test_finite_joint_goalset_preserves_all_fk_object_goal_candidates():
+    source,tape,reader=fixture([joint(1),grip(True),joint(0,candidates=[2.,3.]),grip(False)])
+    result=SourceTargetResolver(source,tape,read_resource=reader).resolve_cycle(
+        object_alias='obj',robot_alias='left',ee_frame='ee',close_ordinal=1,
+        release_ordinal=3,place_motion_ordinal=2)
+    assert len(result['goal_candidates'])==2
+    assert result['goal_candidates'][0]['xyz_m']==pytest.approx([10.2,22.6,.1])
+    assert result['goal_candidates'][1]['xyz_m']==pytest.approx([10.2,23.6,.1])
+    assert result['goal_provenance']['source_release_ee'] is None

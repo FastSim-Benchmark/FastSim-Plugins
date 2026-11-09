@@ -129,3 +129,34 @@ def test_renamed_source_nodes_and_task_name_do_not_change_release_bound_outcomes
         assert [atom["object_entity_id"] for atom in result["atoms"]] == ["objects.parcel", "objects.parcel"]
         assert result["atoms"][1]["goal_xyz_m"] == pytest.approx([1, 2, 3])
         assert all(atom["gripper_attempt"]["open_position_m"] == OPEN_POSITION_M for atom in result["atoms"])
+
+
+@pytest.mark.parametrize('sign', [1, -1])
+def test_authored_closing_direction_does_not_consume_attempt_when_initially_more_open(sign):
+    from types import SimpleNamespace
+    from fastsim_plugin_mission.evaluation.atomic import AtomicEvaluator
+    from fastsim_plugin_mission.evaluation.models import EvaluationSnapshot, EvidenceStamp, PoseFact, JointFact
+    source = _source(explicit_open=OPEN_POSITION_M)
+    spec = _compile(source)
+    spec['atoms'] = spec['atoms'][:1]
+    atom = spec['atoms'][0]
+    atom['gripper_attempt'].update(open_position_m=sign * .005215576,
+                                  close_position_m=sign * .02)
+    atom['grasp_rule'].update(tau_s=.1, stability_duration_s=.2)
+    catalog = SimpleNamespace(links=(SimpleNamespace(entity_id='robots.unit',authored_name='physical_tool',link_id='tcp'),),
+        articulations=(SimpleNamespace(entity_id='robots.unit', joints=(SimpleNamespace(authored_name='jaw_axis',position_unit='m',joint_id='jaw'),)),))
+    engine = AtomicEvaluator(spec,catalog)
+    for i, (joint, x) in enumerate([(0,0), (sign*.0027,0), (sign*.012,.01),
+                                  (sign*.012,.02), (sign*.012,.03), (sign*.012,.04), (sign*.012,.05)]):
+        snap = EvaluationSnapshot(EvidenceStamp('test',1,i,i/10,i+1,1,1,'a'*64,1,i),
+            ('objects.parcel','robots.unit'),(('tcp','robots.unit'),),
+            (PoseFact('objects.parcel',None,'world',(x,0,0),(0,0,0,1),(0,0,0)),
+             PoseFact('robots.unit','tcp','world',(x,0,.1),(0,0,0,1),(0,0,0))),
+            (JointFact('robots.unit','jaw',joint,'m'),),())
+        engine.update(snap)
+        if i < 2:
+            assert next(iter(engine.gripper_attempts.values()))['ordinal'] == 0
+    result = engine.report()['actions'][atom['id']]
+    assert result['success'] is True
+    assert result['success_basis'] == 'independent_relative_pose_stability'
+    assert next(iter(engine.gripper_attempts.values()))['ordinal'] == 1

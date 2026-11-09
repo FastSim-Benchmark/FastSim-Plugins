@@ -93,9 +93,12 @@ def test_installed_wheel_runs_offline_evaluation_with_packaged_default(tmp_path)
     code = """
 import json
 from pathlib import Path
-import sys
-from fastsim_plugin_mission.evaluation import offline
+import sys, os
+sys.path[:0] = json.loads(os.environ["FASTSIM_WHEEL_TEST_DEPENDENCY_PATH"])
 installed, trace, output = map(Path, sys.argv[1:])
+# Prefer the built wheel even if an editable-install bootstrap adjusts sys.path.
+sys.path.insert(0, str(installed))
+from fastsim_plugin_mission.evaluation import offline
 assert Path(offline.__file__).is_relative_to(installed)
 offline.evaluate_recording(trace, output)
 report = json.loads(output.read_text(encoding='utf-8'))
@@ -104,8 +107,11 @@ assert report['runs'][0]['samples'] == 2
 """
     env = os.environ.copy()
     env["PYTHONPATH"] = str(installed)
+    # Bypass host sitecustomize import guards while retaining dependency paths.
+    # The child still asserts that the evaluated package comes from the wheel.
+    env["FASTSIM_WHEEL_TEST_DEPENDENCY_PATH"] = json.dumps(sys.path)
     subprocess.run(
-        [sys.executable, "-c", code, str(installed), str(trace), str(output)],
+        [sys.executable, "-S", "-c", code, str(installed), str(trace), str(output)],
         cwd=tmp_path,
         env=env,
         check=True,

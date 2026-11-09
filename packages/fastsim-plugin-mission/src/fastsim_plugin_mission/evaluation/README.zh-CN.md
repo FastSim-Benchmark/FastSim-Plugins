@@ -271,3 +271,16 @@ evaluation:
 需要三视角时在批配置中提供三路 `sensor_definitions` 与 `cameras`，使用 `launch_profile: headless`，配置对应 `sensor_hz`、`capture_hz`、`video_fps`及 `export_video: true`。例如`cameras`将`head/left_hand/right_hand`分别映射到实际RGB观测通道。相机安装坐标必须按源机器人声明的frame配置；不能直接抄另一机器人frame名称。所有组件及资产依旧由FastSim原生加载。
 
 当前已对齐的Core/Record组合中，Mission读取raw RGB与Record同时声明相同camera编码流会产生重复描述符。保持Record现有events/control/render_state，将`record_plugin.config.streams.cameras`显式设为`{}`即可；Record接口代码不变。三路JPEG与时间戳、在线画面及`evaluation.mp4`由Mission保存，FSR继续保存物理状态和评测事件。这份配置尚需在恢复仿真后验证连续画面；只有启动初帧不算在线录像验证通过。
+
+### 推导释放目标的落稳判定
+
+新编译的放置规格若目标来自源机器人运动学推导，且已绑定指定承接面，默认使用
+`support_settled_position/4`。推导位姿对应释放瞬间，不一定是物体受重力落稳后的根位置。
+该规则固定源目标下方的承接面碰撞补片，以水平根位置误差和该补片间隙的欧氏组合距离
+按≤5/8/10cm给100/80/60分，同时要求表面间隙≤5mm、实测松爪后相对承接面稳定0.75秒。
+姿态不参与；缺少或不匹配的表面证据仍为未知。不能用最近的其他物体/台面替代指定承接面。
+
+源YAML显式静置目标仍使用三维根位置距离；历史冻结规格与历史结果保留其原规则，
+不静默迁移。重新生成规格后才采用新默认。结果中的`settled_goal_evidence`保留水平误差、
+承接面间隙、原释放目标三维距离和实际根位置，便于核对。此规则适用于通用place，
+不依赖化妆品任务名，也不改变独立的翻箱、水果入盘或显式仅位置放置规则。

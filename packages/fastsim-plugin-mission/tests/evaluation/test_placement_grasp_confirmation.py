@@ -110,12 +110,13 @@ def test_repeated_same_object_can_begin_next_source_cycle_after_leaving_previous
 
 def test_later_source_attempt_with_same_goal_requires_actual_new_close_ordinal():
     _spec, evaluator = engine([grasp(ordinal=1), place(ordinal=1),
-                               grasp("g2", ordinal=2), place("p2", ordinal=2)])
+                               grasp("g2", ordinal=2), place("p2", ordinal=2)], duration=1)
     evaluator.update(point(0, 1))
     evaluator.update(point(.1, 1))
     assert evaluator.report()["actions"]["g2"]["status"] != "completed"
     evaluator.update(point(.2, 1, opening=0))
-    evaluator.update(point(.3, 1, opening=-.02))
+    evaluator.update(point(.45, 1, opening=0))
+    evaluator.update(point(.5, 1, opening=-.02))
     assert evaluator.report()["actions"]["g2"]["confirmed_by_place_id"] == "p2"
 
 

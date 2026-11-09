@@ -1,4 +1,5 @@
 """CPU regressions for Mission's private physical/native derivative boundary."""
+import asyncio
 import math
 from dataclasses import replace
 from fractions import Fraction
@@ -118,10 +119,13 @@ def test_unsupported_native_precision_and_incomplete_caps_reject():
 def test_actual_configure_call_gets_projected_caps_and_profile_stays_immutable():
     calls = []
     plugin = object.__new__(MissionPlugin)
+    plugin._binding = SimpleNamespace(instance="derivative-test")
+    plugin._retained_thread_tasks = set()
     plugin._solver_session = SimpleNamespace(
         configure_motion=lambda key, value: (calls.append((key, value)), Ok(None))[1])
     original = configuration()
-    proof = plugin._configure_planar_derivative_configuration('cup_slow', original, NAMES, BASE, (3., 4., math.pi / 4))
+    proof = asyncio.run(plugin._configure_planar_derivative_configuration(
+        'cup_slow', original, NAMES, BASE, (3., 4., math.pi / 4)))
     assert calls[-1][0] == 'cup_slow'
     assert calls[-1][1].velocity_limits['x'] < original.velocity_limits['x']
     assert calls[-1][1].held_positions == {'yaw': 0.}
@@ -129,11 +133,11 @@ def test_actual_configure_call_gets_projected_caps_and_profile_stays_immutable()
     # Canonical per-capture configuration remains immutable and can reinstall
     # the original caps before the following capture derives a different box.
     plugin._solver_session.configure_motion('cup_slow', original)
-    plugin._configure_planar_derivative_configuration('cup_slow', original, NAMES, BASE, (0., 0., 0.))
+    asyncio.run(plugin._configure_planar_derivative_configuration('cup_slow', original, NAMES, BASE, (0., 0., 0.)))
     assert calls[-2][1] is original
     assert calls[-1][1].velocity_limits['x'] > calls[0][1].velocity_limits['x']
     before = len(calls)
-    plugin._configure_planar_derivative_configuration('cup_slow', original, NAMES, (), None)
+    asyncio.run(plugin._configure_planar_derivative_configuration('cup_slow', original, NAMES, (), None))
     assert len(calls) == before
 
 
@@ -152,6 +156,8 @@ def test_next_actual_c0_capture_reinstalls_authored_caps():
     # dependency. The production C0 capture method itself remains under test.
     calls = []
     plugin = object.__new__(MissionPlugin)
+    plugin._binding = SimpleNamespace(instance="derivative-test")
+    plugin._retained_thread_tasks = set()
     plugin._solver_session = SimpleNamespace(
         configure_motion=lambda key, value: (calls.append(value), Ok(None))[1])
     limits = {quantity: dict.fromkeys(NAMES, .1)
@@ -178,7 +184,7 @@ def test_next_actual_c0_capture_reinstalls_authored_caps():
     assert calls[-1].velocity_limits['x'] == .1
     assert calls[-1].held_positions == {'yaw': 0.}
     captured = profile.capture(dict.fromkeys(NAMES, 0.))
-    plugin._configure_planar_derivative_configuration('cup_slow', captured, NAMES, BASE, (3., 4., .4))
+    asyncio.run(plugin._configure_planar_derivative_configuration('cup_slow', captured, NAMES, BASE, (3., 4., .4)))
     assert calls[-1].velocity_limits['x'] < .1
     # The actual next C0 capture reinstalls the immutable original profile, after
     # successful motion or any rejection/cancellation of the preceding request.
@@ -242,3 +248,57 @@ def test_transition_retiming_does_not_invent_missing_native_derivatives():
     physical = MissionPlugin._restore_planar_base_trajectory(retimed, (0., 0., .4))
     with pytest.raises(PluginContractError, match='omitted capped physical velocity'):
         MissionPlugin._validate_planar_physical_derivatives(physical, configuration(), BASE, (0., 0., .4))
+
+
+
+@pytest.mark.parametrize('warmup_fails', [False, True])
+def test_runtime_reconfiguration_keeps_real_mission_heartbeat_alive(warmup_fails):
+    from threading import Event, get_ident
+
+    async def scenario():
+        loop_thread = get_ident()
+        heartbeat_received = Event()
+        threads = []
+        plugin = object.__new__(MissionPlugin)
+        plugin._binding = SimpleNamespace(instance='warmup-regression')
+        plugin._retained_thread_tasks = set()
+        plugin._motion_timeout_s = 3.0
+
+        def configure(_profile, _motion):
+            # A retired planner can synchronously warm again in configure_motion.
+            threads.append(get_ident())
+            assert heartbeat_received.wait(3.0), 'warmup blocked the Mission heartbeat loop'
+            if warmup_fails:
+                raise RuntimeError('native warmup failed')
+            return Ok(None)
+
+        class Ticket:
+            async def async_result(self, _timeout):
+                heartbeat_received.set()
+
+        class Control:
+            async def heartbeat(self, _timeout):
+                return Ticket()
+
+        plugin._solver_session = SimpleNamespace(configure_motion=configure)
+        heartbeat = asyncio.create_task(plugin._heartbeat_session(Control()))
+        try:
+            async def invoke():
+                return await plugin._configure_planar_derivative_configuration(
+                    'cup_slow', configuration(), NAMES, BASE, (3., 4., .4))
+            if warmup_fails:
+                with pytest.raises(RuntimeError, match='native warmup failed'):
+                    await invoke()
+            else:
+                proof = await invoke()
+                assert proof['physical_caps_relaxed'] is False
+            assert heartbeat_received.is_set()
+            assert threads and all(thread != loop_thread for thread in threads)
+            assert not plugin._retained_thread_tasks
+        finally:
+            heartbeat_received.set()
+            heartbeat.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await heartbeat
+
+    asyncio.run(scenario())

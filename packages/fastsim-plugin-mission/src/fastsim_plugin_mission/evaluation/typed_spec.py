@@ -232,6 +232,9 @@ def compile_typed(
             attempt = dict(
                 joint=identity[1], open_position_m=grippers[identity], tolerance_m=0.005, ordinal=epochs[identity]
             )
+            closing = action.get("gripper", {}).get("close", {})
+            if identity[1] in closing:
+                attempt["close_position_m"] = closing[identity[1]]
             grasp["gripper_attempt"] = copy.deepcopy(attempt)
             place["gripper_attempt"] = copy.deepcopy(attempt)
             continue
@@ -252,6 +255,11 @@ def compile_typed(
     )
     if not atoms:
         raise ValueError("No typed manipulation goals; provide evaluation.atomic_tasks")
+    from .place_completion import default_rule
+    for atom in atoms:
+        if atom["kind"] == "place":
+            atom.setdefault("completion_rule", default_rule())
+            atom["stable_release_hold_s"] = atom["completion_rule"]["hold_s"]
     raw["evaluation"] = dict(atomic_tasks=atoms)
     spec = compile_spec(
         raw,

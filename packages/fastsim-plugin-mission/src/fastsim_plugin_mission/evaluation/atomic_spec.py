@@ -239,6 +239,24 @@ def parse_document(raw, robot_manifests, *, place_overrides=None):
                 atom.update(copy.deepcopy(place_overrides))
     ids = []
     rules = defaults()
+    retry_policy = evaluation.get('grasp_retry_policy')
+    if retry_policy not in (None, 'until_source_place/1'):
+        raise ValueError('Unsupported semantic grasp retry policy')
+    if retry_policy:
+        for atom in atoms:
+            if atom.get('kind') == 'grasp':
+                atom['grasp_retry_policy'] = retry_policy
+    from .container_place import POLICY as CONTAINER_POLICY, validate as validate_container
+    for region in evaluation.get('container_placements', []):
+        validate_container(region)
+        matches = [a for a in atoms if a.get('kind') == 'place'
+                   and a.get('object_entity_id') == region['object_entity_id']
+                   and a.get('goal_reference_entity_id') == region['target_entity_id']
+                   and a.get('goal_reference_link') == region['target_link']]
+        if len(matches) != 1:
+            raise ValueError('Container placement must bind one source object/target link')
+        matches[0].update(placement_policy=CONTAINER_POLICY, position_only=True,
+                          container_region=copy.deepcopy(region))
     for atom in atoms:
         key = atom.get("id")
         if not isinstance(key, str) or not key or key in ids:
@@ -258,16 +276,21 @@ def parse_document(raw, robot_manifests, *, place_overrides=None):
             atom.update(validate_atom(atom))
             continue
         if atom["kind"] == "place":
-            from .placement_policy import ROOT_DISTANCE_POLICY, LEGACY_ROOT_DISTANCE_POLICY, POSITION_ONLY_POLICY, requires_surface
+            from .placement_policy import ROOT_DISTANCE_POLICY, SETTLED_POSITION_POLICY, LEGACY_ROOT_DISTANCE_POLICY, POSITION_ONLY_POLICY, requires_surface
 
             for name, value in rules.items():
                 atom.setdefault(name, copy.deepcopy(value))
             if type(atom["position_only"]) is not bool:
                 raise ValueError("Placement position_only must be a boolean")
+            explicit_policy = "placement_policy" in atom
             atom.setdefault("placement_policy", ROOT_DISTANCE_POLICY if atom["position_only"] else "pose_and_release/1")
-            if atom["placement_policy"] not in {ROOT_DISTANCE_POLICY, LEGACY_ROOT_DISTANCE_POLICY, POSITION_ONLY_POLICY, "position_only/1", "pose_and_release/1"}:
+            if atom["placement_policy"] not in {ROOT_DISTANCE_POLICY, SETTLED_POSITION_POLICY, LEGACY_ROOT_DISTANCE_POLICY, POSITION_ONLY_POLICY, CONTAINER_POLICY, "position_only/1", "pose_and_release/1"}:
                 raise ValueError("Unsupported placement policy")
-            if atom["placement_policy"] in {ROOT_DISTANCE_POLICY, POSITION_ONLY_POLICY} and not atom["position_only"]:
+            if atom['placement_policy'] == CONTAINER_POLICY:
+                validate_container(atom.get('container_region'))
+                if not atom['position_only'] or not atom.get('completion_rule'):
+                    raise ValueError('Container placement requires release stability and no orientation gate')
+            if atom["placement_policy"] in {ROOT_DISTANCE_POLICY, SETTLED_POSITION_POLICY, POSITION_ONLY_POLICY} and not atom["position_only"]:
                 raise ValueError("Root-distance placement cannot require orientation")
             surface = atom.get("support_surface")
             if not requires_surface(atom):
@@ -298,6 +321,16 @@ def parse_document(raw, robot_manifests, *, place_overrides=None):
                 if surface.get("support_entity_id") == atom.get("object_entity_id"):
                     raise ValueError("A placed object cannot be its own support")
                 atom["support_surface"] = surface
+                # FK reconstructs the release waypoint, before gravity settles
+                # the object. Its height is not a resting object-root target.
+                if (not explicit_policy and atom["placement_policy"] == ROOT_DISTANCE_POLICY
+                        and (atom.get("goal_provenance") or {}).get("derived") is True
+                        and surface.get("support_entity_id")):
+                    atom["placement_policy"] = SETTLED_POSITION_POLICY
+            if (atom["placement_policy"] == SETTLED_POSITION_POLICY
+                    and ((atom.get("goal_provenance") or {}).get("derived") is not True
+                         or not (atom.get("support_surface") or {}).get("support_entity_id"))):
+                raise ValueError("Settled placement requires a derived release goal and bound support")
         if atom["kind"] == "navigation":
             if not atom.get("robot_entity_id"):
                 raise ValueError("Navigation atom requires a robot")
@@ -365,7 +398,7 @@ def parse_document(raw, robot_manifests, *, place_overrides=None):
             raise ValueError("Atomic object binding is required")
         attempt = atom.get("gripper_attempt")
         if attempt is not None:
-            if not isinstance(attempt, dict) or set(attempt) != {"joint", "ordinal", "open_position_m", "tolerance_m"}:
+            if not isinstance(attempt, dict) or set(attempt) - {"close_position_m"} != {"joint", "ordinal", "open_position_m", "tolerance_m"}:
                 raise ValueError("Invalid physical gripper attempt rule")
             if (
                 not isinstance(attempt["joint"], str)
@@ -382,6 +415,11 @@ def parse_document(raw, robot_manifests, *, place_overrides=None):
                 or attempt["tolerance_m"] <= 0
             ):
                 raise ValueError("Gripper attempt positions require finite SI values")
+        if attempt is not None and "close_position_m" in attempt:
+            close = attempt["close_position_m"]
+            if (type(close) not in (int, float) or not math.isfinite(close)
+                    or close == attempt["open_position_m"]):
+                raise ValueError("Gripper closing reference requires a distinct finite SI position")
         if atom["kind"] == "grasp":
             config_defaults = {
                 k: p.default
@@ -398,6 +436,14 @@ def parse_document(raw, robot_manifests, *, place_overrides=None):
         if atom["kind"] == "place":
             from .placement_policy import distance_only
 
+            if "completion_rule" in atom:
+                from .place_completion import default_rule
+                rule = atom["completion_rule"]
+                if (not isinstance(rule, dict) or set(rule) != set(default_rule())
+                        or rule.get("policy") != "released_stable/1"
+                        or any(type(rule[k]) not in (int, float) or not math.isfinite(rule[k]) or rule[k] <= 0
+                               for k in default_rule() if k != "policy")):
+                    raise ValueError("Invalid released-stable placement completion rule")
             if distance_only(atom):
                 atom.setdefault("goal_quat_xyzw", [0, 0, 0, 1])
             required = ("goal_xyz_m",) if distance_only(atom) else ("goal_xyz_m", "goal_quat_xyzw", "release_joint", "release_position_m")

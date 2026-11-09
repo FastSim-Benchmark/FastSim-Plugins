@@ -67,6 +67,9 @@ backend，并且幂等。预期 backend 失败和边界异常统一转成
 Mission 在受管理的工作线程中创建和准备求解器，完成后才进入 prepared 状态。
 取消初始化时会等待该线程结束，并关闭其返回的 session。cuRobo 首次预热使用空世界；
 规划前仍需加载并核验真实捕获的世界。世界容量增加或 mesh 替换可能要求重建并再次预热。
+运行时 cuRobo 的 yaw 限位和底盘导数约束配置也使用受管理的工作线程：锁定关节发生变化
+可能销毁旧 planner，后续配置调用便可能再次预热。此时控制与规划心跳仍可调度；取消时
+先等待工作线程结束再清理。准备阶段超时与心跳期限仍是独立预算。
 
 cuRobo 在 MotionPlanner 路径声明 `world.attachment_control`，并从精确的 Task-owned
 attachment context 接受至多一个 payload。它通过 cuRobo 公共 API 拟合并同步 payload
