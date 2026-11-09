@@ -19,6 +19,13 @@ def test_navigation_defaults_and_motion_limits_are_independent(config):  # noqa:
     assert solver.config.max_planning_time_seconds == 2.0
 
 
+@pytest.mark.parametrize("enabled", [False, True])
+def test_curobo_authored_filter_policy_is_an_explicit_solver_option(config, enabled):  # noqa: F811
+    config["solvers"]["carry"]["solver"]["config"]["preserve_authored_payload_collision_filters"] = enabled
+    solver = decode_solver_configuration(config["solvers"], robots=config["robots"]).solvers[0]
+    assert solver.config.preserve_authored_payload_collision_filters is enabled
+
+
 @pytest.mark.parametrize("field,value", [("backend", "curobo"), ("role", "arm"), ("config", {}), ("profile", {})])
 def test_redundant_structural_solver_fields_are_rejected(config, field, value):  # noqa: F811
     config["solvers"]["carry"][field] = value

@@ -1,5 +1,18 @@
 # FastSim Mission
 
+Optional same-anchor compound planning payloads are
+described in [compliant connections](docs/compliant-connections.md).
+
+`preserve_direct_joint_reference` defaults to `false`. When enabled, ordinary
+unprofiled `joints` motions with `completion: all_frames_applied` start explicitly
+commanded axes at this session's previous fully acknowledged drive targets.
+This avoids abruptly unloading a contact-compressed gripper. Captured positions,
+held axes and physical bounds remain authoritative; incomplete, invalid or
+ambiguously applied references are rejected. First commands use their measured
+start. Arm planning, navigation and specialized physical-release admissions
+retain their existing paths. This is a position-reference option, not a grasp
+attachment or a force override.
+
 Optional [Action withdrawal](docs/reference/actions.md#action-completion-with-withdrawal)
 requires collision planning and measured exit completion before the Action succeeds.
 It supports explicit payload attach/detach and tool-frame or joint exit candidates.
@@ -747,6 +760,42 @@ mode needs a cuRobo version exposing `SphereFitType.BOUNDED` and can require a
 larger explicit sphere budget. Unsupported geometry and exhausted capacities
 fail explicitly. Existing `fast` profiles retain their behavior.
 
+The local experimental `attached_object_max_protrusion_overrides` maps exact
+object IDs to tighter bounded-fit precision in metres. Each value must be above
+`1e-5` and no larger than either global protrusion bound; it tightens both bounds
+and participates in fit-cache identity. It cannot relax collision admission.
+
+Local experimental pose motions may declare `stationary_contact_links` as a
+list of exact robot links. This requires the corresponding native CuRobo API:
+only captured existing contacts are retained, with a 2 mm initial overlap limit
+and fixed sphere geometry throughout IK and the trajectory (1e-5 numerical
+tolerance). All other collision pairs remain checked. The default empty list
+preserves existing behavior. Disjoint start departures are supported; end/both
+boundary policies, withdrawal, joint motions and unsupported backends reject
+this policy. This feature is
+under phone-insertion validation and is not an end-to-end success guarantee.
+
+`attached_object_sphere_budget_overrides` maps exact object IDs to fitting
+budgets no larger than `attached_object_sphere_budget`, which remains the
+native capacity allocated for each payload slot. Unlisted objects use that
+capacity as their fitting budget. For example, a small connector can use a
+512-sphere bounded-fit budget while a phone uses a 40-sphere rim budget.
+Every rim policy still requires 4--50 spheres; other fitting attestations and
+collision tolerances are unchanged. Fit-cache identity includes the effective
+budget, and unused native spheres retain the existing disabled-slot behavior.
+
+Captured authored collision filters remain attached to payload geometries.
+With solver `config.preserve_authored_payload_collision_filters: true`, Mission
+forwards only the declared payload-sphere/world-obstacle exclusions
+through cuRobo's public `MotionPlanner.set_collision_pair_filters` interface.
+Other robot spheres still collide with the same world obstacle. World and
+payload digests include the filter metadata; release and rollback clear the
+pair declaration. A combined payload fit with incompatible per-geometry
+filters is rejected rather than broadening an exclusion to the whole payload.
+This option defaults to `false`, preserving the existing collision policy even
+for assets with authored filters. The new cuRobo interface is required only when
+this option is enabled and captured payload filters exclude a loaded obstacle.
+
 Before every planning call, Mission fail-closes on a fixed alignment gate. It
 compares exact model/layout and joint-state digests, native FK link poses, all
 configured collision spheres, and every admitted mesh in world coordinates.
@@ -1292,3 +1341,22 @@ Every episode exports `dashboard.png` and a self-contained `dashboard.html` usin
 the same template as the live page; the batch root also retains the final view.
 See the [configuration and artifact guide](docs/atomic-online-evaluation.zh-CN.md)
 and [example batch](examples/evaluation-batch.example.yaml).
+
+Optional `position_tolerance` (metres) and `orientation_tolerance` (radians)
+are passed unchanged to the public `MotionPlannerCfg.create` interface. Omit
+both to retain native defaults and existing behavior. Explicit values must be
+finite and positive; a backend without declared support is rejected rather
+than silently ignoring a precision requirement. These are planning endpoint
+tolerances, not a guarantee of physical tracking or successful insertion.
+
+`arm_capture_stale_retries` optionally caps recaptures for a profiled arm planning
+attempt (integer 0–16). A value of 2 allows the initial attempt plus two retries;
+exhaustion still fails without submitting an obsolete trajectory. Omission keeps
+the existing retry policy. This is separate from CuRobo's internal planning
+attempts and does not change navigation retry policy or freshness tolerances.
+
+## Experimental local paused arm planning
+
+`pause_during_arm_planning: true` opts into Core's public `physics.pause@1` service. It requires the sole control producer grant. Only sequential fixed-carrier CuRobo arm motions and logical payload transitions are covered. The native lease freezes physics before capture/planning/revalidation, executes the admitted sealed chunk through the public native boundary, then releases on success, error, or cancellation. Missing service support fails preparation; other task defaults are unchanged. No collision tolerance or physical attachment is altered.
+
+This is not a settling test: an existing `settling` policy still runs with live physics outside the lease. Tasks with intentionally moving flexible bodies may omit that optional global-static precondition, but must separately validate grasp, collisions, insertion and retained connection from actual executed physics. The phone candidate is not yet production-accepted.

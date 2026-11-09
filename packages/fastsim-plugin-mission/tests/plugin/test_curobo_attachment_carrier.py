@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import math
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 from fastsim_plugin_mission_test_support.solvers import model_fixture
@@ -92,5 +93,72 @@ def test_attachment_uses_captured_local_carrier_coordinates(monkeypatch, tmp_pat
         assert context.native_filter_root == projection.native_filter_root
         assert lease.closed
         assert not plugin._session.submissions
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("compound", [False, True])
+@pytest.mark.parametrize("reject_capture", [False, True])
+def test_same_profile_compound_registration_is_object_specific_and_transactional(
+    monkeypatch, tmp_path, compound, reject_capture,
+):
+    async def scenario():
+        carrier = ('base_x', 'base_y', 'base_yaw')
+        plugin, target, lease, _, solver = await _configured_plugin(
+            monkeypatch, tmp_path, locked_joints=dict.fromkeys(carrier, 0.),
+        )
+        model, motion_profile = model_fixture(names=(*carrier, 'joint1', 'joint2'), locks=carrier)
+        declaration = plugin._solver_configuration.solvers[0]
+        plugin._solver_configuration = replace(plugin._solver_configuration, solvers=(replace(
+            declaration, robot_model=model, motion=motion_profile,
+            config=replace(declaration.config, compound_payloads=compound),
+        ),))
+        plugin._curobo_profile_targets[('left_curobo', target.actor)] = target
+        lease.view.scene_catalog.links = (SimpleNamespace(
+            entity_id=target.entity_id, link_id='links.arm.base', authored_name='base_link',
+        ),)
+        solver.source = replace(solver.source, joint_ids=model.joint_names)
+        projection = _projection(solver.source)
+        plugin._attachment_entity_ids = {'mug': 'objects.mug', 'bowl': 'objects.bowl'}
+        captures = []
+
+        async def capture(*_args, **kwargs):
+            captures.append(tuple(s.object_entity_id for s in kwargs['attachment_selections']))
+            if reject_capture and len(captures) == 2:
+                raise RuntimeError('capture rejected')
+            return projection
+
+        monkeypatch.setattr(mission_module, 'capture_curobo_projection', capture)
+
+        async def change(name, operation):
+            await plugin._execute_curobo_attachment_motion(
+                action_name='payload', target=target, ordinal=1,
+                motion=CuroboAttachmentMotion(
+                    name='payload', kind=MotionKind.CUROBO_ATTACHMENT, robot='robot',
+                    solver_profile='left_curobo', operation=operation,
+                    object=name, link='base_link',
+                ),
+            )
+
+        await change('mug', AttachmentOperation.ATTACH)
+        first = dict(plugin._curobo_attachment_selections)
+        if not compound:
+            with pytest.raises(mission_module.PluginContractError, match='already has an explicit payload'):
+                await change('bowl', AttachmentOperation.ATTACH)
+            assert plugin._curobo_attachment_selections == first and len(captures) == 1
+        elif reject_capture:
+            with pytest.raises(RuntimeError, match='capture rejected'):
+                await change('bowl', AttachmentOperation.ATTACH)
+            assert plugin._curobo_attachment_selections == first
+        else:
+            await change('bowl', AttachmentOperation.ATTACH)
+            assert set(captures[-1]) == {'objects.mug', 'objects.bowl'}
+            with pytest.raises(mission_module.PluginContractError, match='already has an explicit payload'):
+                await change('mug', AttachmentOperation.ATTACH)
+            await change('bowl', AttachmentOperation.DETACH)
+            assert captures[-1] == ('objects.mug',)
+            assert plugin._curobo_attachment_selections == first
+        assert lease.closed and not plugin._session.submissions
+        assert not plugin._logical_payload_transitions
 
     asyncio.run(scenario())

@@ -204,11 +204,16 @@ def _decode_motion(value: object, path: str) -> MotionConfig:
             reject_unknown_fields(
                 mapping,
                 {"name", "kind", "robot", "ee", "target", "solver_profile", "hold_axis", "grasp_object",
-                 "allow_boundary_collision", "withdrawal"},
+                 "allow_boundary_collision", "withdrawal", "stationary_contact_links"},
                 path,
             )
             require_fields(mapping, {"name", "kind", "robot", "ee", "target"}, path)
             return PoseMotion(
+                stationary_contact_links=tuple(
+                    as_non_empty_string(item, child_path(path, "stationary_contact_links"))
+                    for item in as_sequence(mapping.get("stationary_contact_links", []),
+                                            child_path(path, "stationary_contact_links"))
+                ),
                 withdrawal=as_bool(mapping.get("withdrawal", False), f"{path}.withdrawal"),
                 name=name,
                 kind=motion_kind,
@@ -483,6 +488,8 @@ def encode_motion(value: MotionConfig) -> dict[str, object]:
         raise TypeError(f"unsupported Motion DTO: {type(value).__name__}")
     if isinstance(value, (PoseMotion, JointMotion)) and value.withdrawal:
         result["withdrawal"] = True
+    if isinstance(value, PoseMotion) and value.stationary_contact_links:
+        result["stationary_contact_links"] = list(value.stationary_contact_links)
     if isinstance(value, (PoseMotion, JointMotion)) and value.hold_axis is not None:
         result["hold_axis"] = encode_axis_hold(value.hold_axis)
     if isinstance(value, (PoseMotion, JointMotion)) and value.allow_boundary_collision != "none":

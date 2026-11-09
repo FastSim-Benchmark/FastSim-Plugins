@@ -147,6 +147,8 @@ def _metric(value: object, path: str) -> MetricSpec:
         optional |= {"parent_link_id", "link_id"}
     else:
         optional.add("tolerance")
+        if kind in {"position_error", "orientation_error"}:
+            optional |= {"parent_entity_id", "parent_link_id"}
         if kind == "joint_error":
             required |= {"joint_id", "target", "unit"}
         else:
@@ -190,13 +192,17 @@ def _metric(value: object, path: str) -> MetricSpec:
         if type(document["target"]) is not bool:
             raise EvaluationConfigurationError("INVALID_TYPE", f"{path}.target", "must be a boolean")
         target = document["target"]
+        unit = "1"
+    if "parent_entity_id" in document:
         parent = _text(document["parent_entity_id"], f"{path}.parent_entity_id")
         if parent == entity:
-            raise EvaluationConfigurationError("INVALID_VALUE", path, "attachment endpoints must differ")
+            label = "attachment" if kind == "attachment" else "metric"
+            raise EvaluationConfigurationError("INVALID_VALUE", path, f"{label} endpoints must differ")
         parent_link = (
             _text(document["parent_link_id"], f"{path}.parent_link_id") if "parent_link_id" in document else None
         )
-        unit = "1"
+    elif "parent_link_id" in document:
+        raise EvaluationConfigurationError("INVALID_VALUE", path, "parent_link_id requires parent_entity_id")
     return MetricSpec(admitted_kind, entity, link, target, tolerance, scoring, joint, unit, parent, parent_link)
 
 

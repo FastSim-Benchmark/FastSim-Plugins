@@ -21,12 +21,39 @@ class CollisionPolicy:
     """Request-scoped exclusions expressed in stable collision-element ids."""
 
     disabled_collision_ids: frozenset[str] = frozenset()
+    stationary_contact_links: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
+        links = self.stationary_contact_links
+        if (not isinstance(links, tuple)
+                or any(not isinstance(link, str) or not link or link != link.strip() for link in links)
+                or len(set(links)) != len(links)):
+            raise ValueError("stationary_contact_links must name distinct exact robot links")
         values = frozenset(str(value).strip() for value in self.disabled_collision_ids)
         if any(not value for value in values):
             raise ValueError("disabled collision ids must be non-empty")
         object.__setattr__(self, "disabled_collision_ids", values)
+
+
+@dataclass(frozen=True, slots=True)
+class CollisionFilter:
+    """Captured, bilateral authored collision-layer membership."""
+
+    layer: str
+    collides_with: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.layer, str) or not self.layer.strip():
+            raise ValueError("collision filter layer must be non-empty")
+        values = tuple(self.collides_with)
+        if any(not isinstance(value, str) or not value.strip() for value in values):
+            raise ValueError("collision filter memberships must be non-empty names")
+        object.__setattr__(self, "collides_with", tuple(sorted(set(values))))
+
+    def interacts(self, other: CollisionFilter | None) -> bool:
+        return other is None or (
+            other.layer in self.collides_with and self.layer in other.collides_with
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,12 +63,15 @@ class CollisionElement:
     collision_id: str
     geometry: CollisionShape
     local_pose: Transform = IDENTITY_TRANSFORM
+    collision_filter: CollisionFilter | None = None
 
     def __post_init__(self) -> None:
         collision_id = str(self.collision_id).strip()
         if not collision_id:
             raise ValueError("collision_id must be non-empty")
         object.__setattr__(self, "collision_id", collision_id)
+        if self.collision_filter is not None and not isinstance(self.collision_filter, CollisionFilter):
+            raise TypeError("collision_filter must be a CollisionFilter or None")
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,6 +208,7 @@ class FlattenedCollision:
     link_id: str
     pose: Pose
     geometry: CollisionShape
+    collision_filter: CollisionFilter | None = None
 
 
 class WorldUpdateErrorCode(StrEnum):
@@ -211,6 +242,7 @@ def flatten_collision_world(world: CollisionWorld) -> tuple[FlattenedCollision, 
                 link.object_from_link.compose(collision.local_pose)
             ),
             geometry=collision.geometry,
+            collision_filter=collision.collision_filter,
         )
         for item in world.objects
         for link in item.links

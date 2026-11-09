@@ -71,3 +71,27 @@ def test_environment_digest_is_order_stable_and_content_sensitive() -> None:
     assert ordered == reordered
     assert ordered != moved
     assert ordered != detached
+
+
+def test_authored_filters_invalidate_world_and_payload_geometry_digest():
+    from dataclasses import replace
+
+    from fastsim_plugin_mission.task.solver.environment_digest import collision_world_digest
+    from fastsim_plugin_mission.task.unisolver.core.attachments import attached_object_geometry_sha256
+    from fastsim_plugin_mission.task.unisolver.core.collision_world import CollisionFilter
+
+    original = _object("plug", 0.0)
+    link = original.links[0]
+    changed = replace(
+        original,
+        links=(
+            replace(
+                link, collisions=(replace(link.collisions[0], collision_filter=CollisionFilter("plug", ("table",))),)
+            ),
+        ),
+    )
+    attachment = AttachedObject("plug", "robot", "tool", Transform())
+    assert attached_object_geometry_sha256(original, attachment) != attached_object_geometry_sha256(changed, attachment)
+    assert collision_world_digest(CollisionWorld(FrameId("world"), 0, (original,))) != collision_world_digest(
+        CollisionWorld(FrameId("world"), 0, (changed,))
+    )

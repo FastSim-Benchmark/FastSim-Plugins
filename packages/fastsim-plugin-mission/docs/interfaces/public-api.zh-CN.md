@@ -97,6 +97,8 @@ coverage/gap/protrusion/volume metric。`fast` 的实际数量可以少于预算
 `rim` 报告 `rim_contour_covered: true`、经过坐标转换及 native 回读见证验证的正数
 `rim_verified_margin_m`，以及 `full_volume_covered: false`。它证明外凸轮廓高度带被覆盖，
 不证明盘子中心或体积覆盖。缺失、无效或超容量的 sphere fact 均 fail closed。
+基础与载荷合计证据目录最多包含 32,768 个球，对应原生有符号 int16 索引范围；
+不会截断证据，也不会覆盖各载荷独立的分配容量限制。
 `attached_object_sphere_fit_overrides` 按精确 object ID 选择实际模式；未命中的 ID 使用
 已配置的默认策略，算法失败不会回退到另一拟合器。
 

@@ -19,6 +19,7 @@ OPTIONAL_SERVICE_KEYS = (
     "planning.capture",
     "scene.command",
     "visualization",
+    "physics.pause",
 )
 
 __all__ = (

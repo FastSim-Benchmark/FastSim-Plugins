@@ -1117,3 +1117,41 @@ python -m build
 
 双手分别持物的规划碰撞使用独立的 `attached_object_*` 槽，单臂规划也保留另一侧物体。
 登记与移除仅改变规划负载，不创建物理 attach，详见[双手独立规划负载](docs/reference/planning-payloads.zh-CN.md)。
+
+同锚点组合规划负载需显式启用 `compound_payloads: true`，默认关闭，详见
+[同步运动的规划负载](docs/compliant-connections.zh-CN.md)。它不创建物理连接。
+
+`preserve_direct_joint_reference` 默认 `false`。开启后，无 profile 且使用
+`completion: all_frames_applied` 的普通 `joints` 动作，显式指令轴从本会话上次完整
+确认的驱动目标开始，避免突然卸载接触压缩的夹爪。首条指令使用实测起点；捕获位置、
+保持轴与物理边界仍权威。不完整、无效或应用情况不明的参考被拒绝。手臂规划、导航
+和专用物理释放路径不变；该选项不构成抓持约束或力覆盖。
+
+`attached_object_max_protrusion_overrides` 按精确物体 ID 指定更严格的 bounded
+拟合外扩界限（米），须大于 `1e-5` 且不超过两项全局外扩上限，同时收紧上下界并进入
+缓存标识，不放宽碰撞准入。`attached_object_sphere_budget_overrides` 为物体指定
+不超过实际槽容量的拟合球预算；未指定时沿用全局预算。rim 仍要求 4–50 球。
+
+位姿动作可选 `stationary_contact_links`，列出精确机器人连杆名。需配套原生 cuRobo
+接口，仅保持捕获到的已有接触，初始穿透上限 2 mm，球几何在 IK 和轨迹中保持固定，
+数值容差 `1e-5`。其他碰撞仍检查，默认空列表保持旧行为。允许与不相交的 start
+离开接触组合；拒绝 end/both、withdrawal、关节动作及不支持的后端。此能力仍需手机
+插接物理验证，不保证完整任务成功。
+
+捕获的资产碰撞过滤元数据进入世界与载荷摘要。仅显式启用求解配置
+`preserve_authored_payload_collision_filters: true` 时，才通过 cuRobo 公开接口
+过滤声明的载荷球与环境障碍对；其他机器人球仍检查同一障碍。默认 `false` 保持旧
+碰撞策略。释放与回滚清理豁免，组合拟合内过滤不一致会明确拒绝，缺少必要接口也失败。
+
+可选 `position_tolerance`（米）、`orientation_tolerance`（弧度）原样传给公开
+`MotionPlannerCfg.create`；省略保持原生默认值，显式值须有限且为正，不支持时拒绝。
+这是规划终点容差，不保证物理跟踪或插接。`arm_capture_stale_retries` 可设 0–16，
+限制每次带 profile 手臂规划的重新捕获次数；2 表示初次加两次重试，耗尽仍失败，省略
+保留旧策略。它不改变 cuRobo 内部尝试数、导航重试或新鲜度容差。
+
+`pause_during_arm_planning: true` 显式使用 Core 公开 `physics.pause@1` 服务，
+默认关闭，要求唯一控制生产者授权。仅覆盖固定载体上的顺序 cuRobo 手臂动作和逻辑
+负载转换，在捕获、规划、重验前冻结物理，经原生边界执行已准入的 sealed chunk 后
+释放租约；成功、失败、取消均清理。不支持服务时准备失败，不改变碰撞容差或物理连接。
+已有 settling 仍在租约外以活跃物理执行。有意包含运动柔性体的任务可不使用全局静止
+前置条件，但必须另行验证实测抓持、碰撞、插接与连接保持。手机场景尚未通过生产验收。
