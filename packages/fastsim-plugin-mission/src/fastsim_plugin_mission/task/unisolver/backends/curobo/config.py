@@ -32,6 +32,7 @@ class CuroboConfig:
     attached_object_sphere_capacity_overrides: Mapping[str, int] = field(default_factory=dict, kw_only=True)
     attached_object_active_capacity_only: bool = field(default=False, kw_only=True)
     compound_payloads: bool = field(default=False, kw_only=True)
+    preserve_authored_payload_collision_filters: bool = field(default=False, kw_only=True)
     attached_object_sphere_budget_overrides: Mapping[str, int] = field(default_factory=dict, kw_only=True)
     attached_object_sphere_clip_planes: Mapping[str, tuple[tuple[float, float, float], float]] = field(
         default_factory=dict
@@ -63,6 +64,8 @@ class CuroboConfig:
             raise TypeError("attached_object_active_capacity_only must be a bool")
         if type(self.compound_payloads) is not bool:
             raise TypeError("compound_payloads must be a bool")
+        if type(self.preserve_authored_payload_collision_filters) is not bool:
+            raise TypeError("preserve_authored_payload_collision_filters must be a bool")
         if type(self.warmup_on_first_capture) is not bool:
             raise TypeError("warmup_on_first_capture must be a bool")
         if type(self.warmup_on_model_rebuild) is not bool:

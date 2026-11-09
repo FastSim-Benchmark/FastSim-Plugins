@@ -6,6 +6,7 @@ from fastsim_plugin_mission.task.unisolver.arm import JointPlanRequest, PosePlan
 from fastsim_plugin_mission.task.unisolver.backends.curobo import CuroboBackend, CuroboConfig
 from fastsim_plugin_mission.task.unisolver.core import CollisionPolicy, FrameId, JointState, Pose
 from fastsim_plugin_mission.task.unisolver.core.errors import ConfigurationError
+
 from .test_curobo_backend import motion_bindings, robot_config
 
 

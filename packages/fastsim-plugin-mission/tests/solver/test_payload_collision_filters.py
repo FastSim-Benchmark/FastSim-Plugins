@@ -3,6 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 from fastsim_plugin_mission.task.unisolver.backends.curobo.backend import CuroboBackend
+from fastsim_plugin_mission.task.unisolver.backends.curobo.config import CuroboConfig
 from fastsim_plugin_mission.task.unisolver.core.collision_world import CollisionFilter
 
 
@@ -22,6 +23,7 @@ def backend_fixture(mixed=False):
         return SimpleNamespace(object_id=name, links=[SimpleNamespace(collisions=shapes)])
 
     backend = CuroboBackend.__new__(CuroboBackend)
+    backend.config = CuroboConfig(robot_config={}, preserve_authored_payload_collision_filters=True)
     backend.robot_config = {}
     backend._payload_fits = {}
     backend._arm_planning_context = SimpleNamespace(
@@ -54,6 +56,23 @@ def test_payload_only_and_clear_on_release():
     backend._arm_planning_context.attachments.attachments = []
     backend._sync_motion_collision_filters(solver)
     assert updates[-1] == {}
+
+
+@pytest.mark.parametrize("enabled", [None, False])
+def test_default_policy_keeps_authored_filters_out_of_existing_plans(enabled):
+    backend, solver, updates = backend_fixture()
+    options = {} if enabled is None else {"preserve_authored_payload_collision_filters": enabled}
+    backend.config = CuroboConfig(robot_config={}, **options)
+    # Existing planners need no new filter API when this option is omitted.
+    del solver.set_collision_pair_filters
+    backend._sync_motion_collision_filters(solver)
+    assert updates == []
+
+
+@pytest.mark.parametrize("value", [None, 0, 1, "true", (), {}])
+def test_filter_option_rejects_non_boolean_values(value):
+    with pytest.raises(TypeError, match="preserve_authored_payload_collision_filters"):
+        CuroboConfig(robot_config={}, preserve_authored_payload_collision_filters=value)
 
 
 def test_compound_member_filter_does_not_exempt_other_members_from_world_collision():

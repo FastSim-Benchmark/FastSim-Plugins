@@ -342,7 +342,7 @@ def _curobo_payload_slots(
     if set(capacities) - set(anchors):
         raise ConfigurationError(path, "sphere capacity overrides must name declared payload anchors")
     for capacity in capacities.values():
-        if type(capacity) is not int or not 1 <= capacity <= budget:
+        if type(capacity) is not int or type(budget) is not int or not 1 <= capacity <= budget:
             raise ConfigurationError(path, "payload anchor capacity must be positive and within the sphere budget")
     for name, capacity in allocations.items():
         if type(capacity) is not int or capacity != capacities.get(slots[name]["parent_link_name"], budget):

@@ -1939,7 +1939,8 @@ class CuroboBackend:
                 if not self._fixed_model:
                     raise ConfigurationError("captured warmup requires fixed-model motion configuration")
                 if self._fixed_limit_defaults is None:
-                    _, model = self._ensure_native_model()
+                    _, native_model = self._ensure_native_model()
+                    model = cast("Any", native_model)
                     limits = model.get_joint_limits()
                     self._remember_fixed_limits(tuple(model.joint_names), {
                         name: getattr(limits, name) for name in ("position", "velocity", "acceleration", "jerk")
@@ -3157,7 +3158,7 @@ class CuroboBackend:
             for slot in _attachment_slots(self.robot_config):
                 self._verify_attachment_link_state(manager.kinematics_params, None, slot)
             clear_filters = getattr(solver, "set_collision_pair_filters", None)
-            if callable(clear_filters):
+            if self.config.preserve_authored_payload_collision_filters and callable(clear_filters):
                 clear_filters({})
         except Exception as failure:
             failure.add_note("cuRobo attached_object detach/readback failed; motion solver was poisoned")
@@ -3216,6 +3217,8 @@ class CuroboBackend:
 
     def _sync_motion_collision_filters(self, solver: Any) -> None:
         """Preserve authored payload/world exclusions without removing obstacles."""
+        if not self.config.preserve_authored_payload_collision_filters:
+            return
         context = self._arm_planning_context
         pairs: dict[str, set[int]] = {}
         if context is not None and context.attachments.attachments:
@@ -3300,7 +3303,7 @@ class CuroboBackend:
             self._payload_attestations = ()
             return None
         payloads = {item.object_id: item for item in context.collision_world.objects}
-        attestations = []
+        attestations: list[AttachedCollisionSphereAttestation] = []
         groups: dict[str, list[AttachedObject]] = {}
         for attachment in attachments:
             groups.setdefault(_attachment_slot(self.robot_config, attachment), []).append(attachment)

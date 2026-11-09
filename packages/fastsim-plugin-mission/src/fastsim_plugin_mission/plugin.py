@@ -1476,12 +1476,13 @@ class MissionPlugin:
         self._blueprint_settings = BlueprintSettings.from_document(binding.config.get("blueprint"))
         self._motion_duration_s = duration_s
         self._motion_timeout_s = timeout_s
-        self._arm_capture_stale_retries = binding.config.get("arm_capture_stale_retries")
-        if self._arm_capture_stale_retries is not None and (
-            type(self._arm_capture_stale_retries) is not int
-            or not 0 <= self._arm_capture_stale_retries <= 16
+        arm_capture_stale_retries = binding.config.get("arm_capture_stale_retries")
+        if arm_capture_stale_retries is not None and (
+            type(arm_capture_stale_retries) is not int
+            or not 0 <= arm_capture_stale_retries <= 16
         ):
             raise PluginContractError("arm_capture_stale_retries must be an integer from 0 to 16")
+        self._arm_capture_stale_retries = arm_capture_stale_retries
         self._solver_configuration = solver_configuration
         try:
             authored_limits: object = binding.config.get("trajectory_limits", {})

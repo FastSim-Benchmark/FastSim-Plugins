@@ -348,7 +348,8 @@ class AttachedCollisionSphereAttestation:
         if fit_type not in ("fast", "bounded", "rim"):
             raise ValueError("attached sphere attestation must identify a supported public fit type")
         if fit_type == "rim" and (
-            requested_mode != "explicit_budget" or not 4 <= actual_count == requested_budget <= 50
+            requested_mode != "explicit_budget" or requested_budget is None
+            or not 4 <= actual_count == requested_budget <= 50
             or self.fallback_used or self.used_convex_hull
         ):
             raise ValueError(

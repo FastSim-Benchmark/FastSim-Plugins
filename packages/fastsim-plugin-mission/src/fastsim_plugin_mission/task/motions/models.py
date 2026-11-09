@@ -104,7 +104,9 @@ class PoseMotion:
             raise ValueError("stationary_contact_links must name distinct exact robot links")
         if links and (self.solver_profile is None or self.allow_boundary_collision not in {"none", "start"}
                       or self.withdrawal):
-            raise ValueError("stationary_contact_links requires a solver profile, none/start boundary policy and no withdrawal")
+            raise ValueError(
+                "stationary_contact_links requires a solver profile, none/start boundary policy and no withdrawal"
+            )
         _validate_withdrawal(self.withdrawal, self.solver_profile, self.allow_boundary_collision)
         if self.withdrawal and self.grasp_object is not None:
             raise ValueError("withdrawal cannot disable collision with a grasp object")

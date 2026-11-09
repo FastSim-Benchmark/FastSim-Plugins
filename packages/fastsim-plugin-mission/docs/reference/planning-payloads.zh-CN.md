@@ -129,3 +129,12 @@ register_charger:
 负载碰撞同步由 MotionPlanner 持有；独立 IK、MPC 在存在规划负载时继续按原有行为
 拒绝。这是碰撞规划能力，不证明真实夹持稳定性，也不提供力控制。实际手机、充电头
 网格和夹爪接触仍须在具备资产核验的物理任务中验证。
+
+## 显式启用资产碰撞过滤
+
+cuRobo 求解配置 `config.preserve_authored_payload_collision_filters` 默认 `false`。
+省略时，即使捕获资产声明了碰撞层，仍保留原有规划碰撞策略。显式设为 `true` 后，
+通过配套 cuRobo 的 `MotionPlanner.set_collision_pair_filters` 接口应用载荷与环境
+之间双向声明的豁免。只过滤选定成员自身的球索引，其他成员、机器人球和障碍仍参与
+检查。缺少接口或同一组合拟合内存在不一致过滤策略时明确失败；移除负载及世界更新
+清理过期豁免。无论是否启用，几何与环境摘要都保留过滤元数据。

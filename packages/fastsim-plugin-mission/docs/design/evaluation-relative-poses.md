@@ -36,5 +36,5 @@ completion, select them in `report.aggregate.require_pass` and set
 `plugins.mission.config.blueprint.require_evaluation_pass: true`, as with existing
 metrics. A successful movement alone does not imply insertion or retained seating.
 
-This optional extension is local and uncommitted, pending full native task
-validation and user review. It does not describe an already published release.
+This optional extension still requires full native task validation. It does not
+describe an already published release or deployment acceptance.

@@ -3,6 +3,7 @@
 import pytest
 
 from fastsim_plugin_mission.task.unisolver.backends.curobo import CuroboBackend, CuroboConfig
+
 from .test_curobo_backend import robot_config
 
 

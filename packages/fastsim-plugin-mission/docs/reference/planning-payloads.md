@@ -181,3 +181,15 @@ MPC retain their existing refusal while planning payloads are active. This
 feature provides collision planning, not proof of physical grasp stability or
 force control. Verify the actual phone/charger meshes and gripper contacts in
 the asset-backed physical task before treating a run as validated.
+
+## Opt-in authored collision filters
+
+CuRobo solver `config.preserve_authored_payload_collision_filters` defaults to
+`false`. Omission preserves the existing planning collision policy, even when
+captured assets declare collision layers. Set it explicitly to `true` to apply
+bilateral authored payload/world exclusions through the companion cuRobo
+`MotionPlanner.set_collision_pair_filters` API. Only the selected member's sphere
+indices are excluded; other members, robot spheres and obstacles remain checked.
+Missing API support and mixed filter policies within one combined fit fail
+explicitly. Detach and world updates clear stale exclusions. Filter metadata is
+retained in geometry/environment digests regardless of this execution option.

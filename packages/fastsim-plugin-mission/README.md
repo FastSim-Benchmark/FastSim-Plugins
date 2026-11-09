@@ -770,8 +770,9 @@ list of exact robot links. This requires the corresponding native CuRobo API:
 only captured existing contacts are retained, with a 2 mm initial overlap limit
 and fixed sphere geometry throughout IK and the trajectory (1e-5 numerical
 tolerance). All other collision pairs remain checked. The default empty list
-preserves existing behavior. Boundary-contact and withdrawal combinations,
-joint motions and unsupported backends reject this policy. This feature is
+preserves existing behavior. Disjoint start departures are supported; end/both
+boundary policies, withdrawal, joint motions and unsupported backends reject
+this policy. This feature is
 under phone-insertion validation and is not an end-to-end success guarantee.
 
 `attached_object_sphere_budget_overrides` maps exact object IDs to fitting
@@ -784,14 +785,16 @@ collision tolerances are unchanged. Fit-cache identity includes the effective
 budget, and unused native spheres retain the existing disabled-slot behavior.
 
 Captured authored collision filters remain attached to payload geometries.
-Mission forwards only the declared payload-sphere/world-obstacle exclusions
+With solver `config.preserve_authored_payload_collision_filters: true`, Mission
+forwards only the declared payload-sphere/world-obstacle exclusions
 through cuRobo's public `MotionPlanner.set_collision_pair_filters` interface.
 Other robot spheres still collide with the same world obstacle. World and
 payload digests include the filter metadata; release and rollback clear the
 pair declaration. A combined payload fit with incompatible per-geometry
 filters is rejected rather than broadening an exclusion to the whole payload.
-The new cuRobo interface is required when captured payload filters exclude a
-loaded obstacle; configurations without such exclusions retain the prior path.
+This option defaults to `false`, preserving the existing collision policy even
+for assets with authored filters. The new cuRobo interface is required only when
+this option is enabled and captured payload filters exclude a loaded obstacle.
 
 Before every planning call, Mission fail-closes on a fixed alignment gate. It
 compares exact model/layout and joint-state digests, native FK link poses, all

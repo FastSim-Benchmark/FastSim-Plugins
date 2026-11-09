@@ -15,7 +15,8 @@ independently colliding native rigid bodies.
 Each object retains its existing full-volume fit policy, precision, geometry
 digest, fit certificate, capture fence, link-local readback and public FK
 attestation. The slot concatenates every member sphere. Capacity overflow fails;
-no member or sphere is dropped. Native world-collision exclusions remain scoped
+no member or sphere is dropped. When explicitly enabled through
+`preserve_authored_payload_collision_filters`, world-collision exclusions remain scoped
 to each member's own sphere indices. Internal shapes share one carrier link as
 one assembly; all external/world geometry and native body collisions remain.
 
