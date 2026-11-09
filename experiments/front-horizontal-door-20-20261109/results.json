@@ -1,0 +1,499 @@
+{
+  "counts": {
+    "pipeline": {
+      "completed": 20,
+      "raw_online_success": 2,
+      "effect_pass": 2,
+      "native_success_final_angle_failed": [],
+      "failure_stages": {
+        "opening": 18
+      }
+    },
+    "whole": {
+      "completed": 20,
+      "raw_online_success": 17,
+      "effect_pass": 17,
+      "native_success_final_angle_failed": [],
+      "failure_stages": {
+        "opening": 3
+      }
+    }
+  },
+  "original_pass_new_fail": [],
+  "current_pass_original_fail": [
+    "storagefurniture063",
+    "storagefurniture064",
+    "storagefurniture052",
+    "storagefurniture071",
+    "storagefurniture046",
+    "storagefurniture048",
+    "storagefurniture055",
+    "storagefurniture054",
+    "storagefurniture060",
+    "storagefurniture066",
+    "storagefurniture067",
+    "storagefurniture047",
+    "storagefurniture070",
+    "storagefurniture034",
+    "storagefurniture075"
+  ],
+  "both_effect_pass": [
+    "storagefurniture021",
+    "storagefurniture069"
+  ],
+  "both_effect_fail": [
+    "storagefurniture084",
+    "storagefurniture057",
+    "storagefurniture074"
+  ],
+  "assets": 20,
+  "native_runs": 40,
+  "current_commit": "b7da38de6424a74882c33cfd755367d85bf7f8e4",
+  "baseline_commit": "51a07aec47776dfa11a7e0e458424163998b86f0",
+  "acceptance_tolerance_deg": 1.0,
+  "effects_only": true,
+  "controller_retuned_during_formal_runs": false,
+  "handle_geometry_modified_in_completed_round": false,
+  "rows": [
+    {
+      "asset": "storagefurniture063",
+      "target_angle_deg": 60,
+      "pipeline": {
+        "success": false,
+        "effect_pass": false,
+        "mission_outcome": "unproven",
+        "final_angle_deg": 9.044761895173496,
+        "failure_stage": "opening",
+        "final_error_deg": 50.955238104826506,
+        "primary_error": "revolute_door lost established opposing grasp contacts"
+      },
+      "whole": {
+        "success": true,
+        "effect_pass": true,
+        "mission_outcome": "succeeded",
+        "final_angle_deg": 59.95307143986496,
+        "failure_stage": "passed",
+        "final_error_deg": 0.04692856013504354,
+        "primary_error": null
+      }
+    },
+    {
+      "asset": "storagefurniture064",
+      "target_angle_deg": 65,
+      "pipeline": {
+        "success": false,
+        "effect_pass": false,
+        "mission_outcome": "unproven",
+        "final_angle_deg": 15.055572544047545,
+        "failure_stage": "opening",
+        "final_error_deg": 49.94442745595246,
+        "primary_error": "revolute_door lost established opposing grasp contacts"
+      },
+      "whole": {
+        "success": true,
+        "effect_pass": true,
+        "mission_outcome": "succeeded",
+        "final_angle_deg": 64.5264499948896,
+        "failure_stage": "passed",
+        "final_error_deg": 0.4735500051103969,
+        "primary_error": null
+      }
+    },
+    {
+      "asset": "storagefurniture052",
+      "target_angle_deg": 70,
+      "pipeline": {
+        "success": false,
+        "effect_pass": false,
+        "mission_outcome": "unproven",
+        "final_angle_deg": 8.457912895459646,
+        "failure_stage": "opening",
+        "final_error_deg": 61.54208710454036,
+        "primary_error": "revolute_door lost established opposing grasp contacts"
+      },
+      "whole": {
+        "success": true,
+        "effect_pass": true,
+        "mission_outcome": "succeeded",
+        "final_angle_deg": 69.40053445831323,
+        "failure_stage": "passed",
+        "final_error_deg": 0.5994655416867687,
+        "primary_error": null
+      }
+    },
+    {
+      "asset": "storagefurniture071",
+      "target_angle_deg": 75,
+      "pipeline": {
+        "success": false,
+        "effect_pass": false,
+        "mission_outcome": "unproven",
+        "final_angle_deg": 10.571130735979278,
+        "failure_stage": "opening",
+        "final_error_deg": 64.42886926402072,
+        "primary_error": "revolute_door lost established opposing grasp contacts"
+      },
+      "whole": {
+        "success": true,
+        "effect_pass": true,
+        "mission_outcome": "succeeded",
+        "final_angle_deg": 74.47729795516781,
+        "failure_stage": "passed",
+        "final_error_deg": 0.5227020448321866,
+        "primary_error": null
+      }
+    },
+    {
+      "asset": "storagefurniture046",
+      "target_angle_deg": 80,
+      "pipeline": {
+        "success": false,
+        "effect_pass": false,
+        "mission_outcome": "unproven",
+        "final_angle_deg": 15.241695198930392,
+        "failure_stage": "opening",
+        "final_error_deg": 64.75830480106961,
+        "primary_error": "revolute_door lost established opposing grasp contacts"
+      },
+      "whole": {
+        "success": true,
+        "effect_pass": true,
+        "mission_outcome": "succeeded",
+        "final_angle_deg": 79.49467295718914,
+        "failure_stage": "passed",
+        "final_error_deg": 0.5053270428108618,
+        "primary_error": null
+      }
+    },
+    {
+      "asset": "storagefurniture048",
+      "target_angle_deg": 60,
+      "pipeline": {
+        "success": false,
+        "effect_pass": false,
+        "mission_outcome": "unproven",
+        "final_angle_deg": 6.120827067156383,
+        "failure_stage": "opening",
+        "final_error_deg": 53.879172932843616,
+        "primary_error": "revolute_door lost established opposing grasp contacts"
+      },
+      "whole": {
+        "success": true,
+        "effect_pass": true,
+        "mission_outcome": "succeeded",
+        "final_angle_deg": 59.94307887310922,
+        "failure_stage": "passed",
+        "final_error_deg": 0.056921126890777884,
+        "primary_error": null
+      }
+    },
+    {
+      "asset": "storagefurniture055",
+      "target_angle_deg": 65,
+      "pipeline": {
+        "success": false,
+        "effect_pass": false,
+        "mission_outcome": "unproven",
+        "final_angle_deg": 3.569277354339539,
+        "failure_stage": "opening",
+        "final_error_deg": 61.43072264566046,
+        "primary_error": "revolute_door lost established opposing grasp contacts"
+      },
+      "whole": {
+        "success": true,
+        "effect_pass": true,
+        "mission_outcome": "succeeded",
+        "final_angle_deg": 64.18892936686426,
+        "failure_stage": "passed",
+        "final_error_deg": 0.811070633135742,
+        "primary_error": null
+      }
+    },
+    {
+      "asset": "storagefurniture054",
+      "target_angle_deg": 70,
+      "pipeline": {
+        "success": false,
+        "effect_pass": false,
+        "mission_outcome": "unproven",
+        "final_angle_deg": 8.045322512040332,
+        "failure_stage": "opening",
+        "final_error_deg": 61.95467748795967,
+        "primary_error": "revolute_door lost established opposing grasp contacts"
+      },
+      "whole": {
+        "success": true,
+        "effect_pass": true,
+        "mission_outcome": "succeeded",
+        "final_angle_deg": 69.36438909722553,
+        "failure_stage": "passed",
+        "final_error_deg": 0.6356109027744736,
+        "primary_error": null
+      }
+    },
+    {
+      "asset": "storagefurniture084",
+      "target_angle_deg": 75,
+      "pipeline": {
+        "success": false,
+        "effect_pass": false,
+        "mission_outcome": "unproven",
+        "final_angle_deg": 1.2426565497834994,
+        "failure_stage": "opening",
+        "final_error_deg": 73.7573434502165,
+        "primary_error": "revolute_door captured EE/door position drifted: 0.004242 m"
+      },
+      "whole": {
+        "success": false,
+        "effect_pass": false,
+        "mission_outcome": "unproven",
+        "final_angle_deg": -0.00014654232041646432,
+        "failure_stage": "opening",
+        "final_error_deg": 75.00014654232042,
+        "primary_error": "robot or door moved during full trajectory planning; discard plan"
+      }
+    },
+    {
+      "asset": "storagefurniture060",
+      "target_angle_deg": 80,
+      "pipeline": {
+        "success": false,
+        "effect_pass": false,
+        "mission_outcome": "unproven",
+        "final_angle_deg": 0.46682203206836237,
+        "failure_stage": "opening",
+        "final_error_deg": 79.53317796793164,
+        "primary_error": "revolute_door lost established opposing grasp contacts"
+      },
+      "whole": {
+        "success": true,
+        "effect_pass": true,
+        "mission_outcome": "succeeded",
+        "final_angle_deg": 79.22149954133448,
+        "failure_stage": "passed",
+        "final_error_deg": 0.7785004586655191,
+        "primary_error": null
+      }
+    },
+    {
+      "asset": "storagefurniture066",
+      "target_angle_deg": 60,
+      "pipeline": {
+        "success": false,
+        "effect_pass": false,
+        "mission_outcome": "unproven",
+        "final_angle_deg": 14.334697303571474,
+        "failure_stage": "opening",
+        "final_error_deg": 45.665302696428526,
+        "primary_error": "revolute_door lost established opposing grasp contacts"
+      },
+      "whole": {
+        "success": true,
+        "effect_pass": true,
+        "mission_outcome": "succeeded",
+        "final_angle_deg": 59.14783994804464,
+        "failure_stage": "passed",
+        "final_error_deg": 0.8521600519553587,
+        "primary_error": null
+      }
+    },
+    {
+      "asset": "storagefurniture021",
+      "target_angle_deg": 65,
+      "pipeline": {
+        "success": true,
+        "effect_pass": true,
+        "mission_outcome": "succeeded",
+        "final_angle_deg": 64.24674008799924,
+        "failure_stage": "passed",
+        "final_error_deg": 0.7532599120007575,
+        "primary_error": null
+      },
+      "whole": {
+        "success": true,
+        "effect_pass": true,
+        "mission_outcome": "succeeded",
+        "final_angle_deg": 64.63356102145374,
+        "failure_stage": "passed",
+        "final_error_deg": 0.36643897854625607,
+        "primary_error": null
+      }
+    },
+    {
+      "asset": "storagefurniture067",
+      "target_angle_deg": 70,
+      "pipeline": {
+        "success": false,
+        "effect_pass": false,
+        "mission_outcome": "unproven",
+        "final_angle_deg": 11.310805218372163,
+        "failure_stage": "opening",
+        "final_error_deg": 58.68919478162783,
+        "primary_error": "revolute_door lost established opposing grasp contacts"
+      },
+      "whole": {
+        "success": true,
+        "effect_pass": true,
+        "mission_outcome": "succeeded",
+        "final_angle_deg": 69.36706653138017,
+        "failure_stage": "passed",
+        "final_error_deg": 0.6329334686198251,
+        "primary_error": null
+      }
+    },
+    {
+      "asset": "storagefurniture047",
+      "target_angle_deg": 75,
+      "pipeline": {
+        "success": false,
+        "effect_pass": false,
+        "mission_outcome": "unproven",
+        "final_angle_deg": 6.790780259162247,
+        "failure_stage": "opening",
+        "final_error_deg": 68.20921974083775,
+        "primary_error": "revolute_door lost established opposing grasp contacts"
+      },
+      "whole": {
+        "success": true,
+        "effect_pass": true,
+        "mission_outcome": "succeeded",
+        "final_angle_deg": 74.54926082826307,
+        "failure_stage": "passed",
+        "final_error_deg": 0.45073917173692735,
+        "primary_error": null
+      }
+    },
+    {
+      "asset": "storagefurniture057",
+      "target_angle_deg": 80,
+      "pipeline": {
+        "success": false,
+        "effect_pass": false,
+        "mission_outcome": "unproven",
+        "final_angle_deg": 1.2274142355986755,
+        "failure_stage": "opening",
+        "final_error_deg": 78.77258576440133,
+        "primary_error": "revolute_door captured EE/door position drifted: 0.002470 m"
+      },
+      "whole": {
+        "success": false,
+        "effect_pass": false,
+        "mission_outcome": "unproven",
+        "final_angle_deg": 83.20299439345334,
+        "failure_stage": "opening",
+        "final_error_deg": 3.202994393453338,
+        "primary_error": "terminal feedback left its three-degree correction neighborhood"
+      }
+    },
+    {
+      "asset": "storagefurniture069",
+      "target_angle_deg": 60,
+      "pipeline": {
+        "success": true,
+        "effect_pass": true,
+        "mission_outcome": "succeeded",
+        "final_angle_deg": 59.08128658477204,
+        "failure_stage": "passed",
+        "final_error_deg": 0.9187134152279626,
+        "primary_error": null
+      },
+      "whole": {
+        "success": true,
+        "effect_pass": true,
+        "mission_outcome": "succeeded",
+        "final_angle_deg": 59.33407871614338,
+        "failure_stage": "passed",
+        "final_error_deg": 0.6659212838566191,
+        "primary_error": null
+      }
+    },
+    {
+      "asset": "storagefurniture070",
+      "target_angle_deg": 65,
+      "pipeline": {
+        "success": false,
+        "effect_pass": false,
+        "mission_outcome": "unproven",
+        "final_angle_deg": 12.271877721390073,
+        "failure_stage": "opening",
+        "final_error_deg": 52.72812227860993,
+        "primary_error": "revolute_door lost established opposing grasp contacts"
+      },
+      "whole": {
+        "success": true,
+        "effect_pass": true,
+        "mission_outcome": "succeeded",
+        "final_angle_deg": 64.8164256761025,
+        "failure_stage": "passed",
+        "final_error_deg": 0.18357432389750272,
+        "primary_error": null
+      }
+    },
+    {
+      "asset": "storagefurniture074",
+      "target_angle_deg": 70,
+      "pipeline": {
+        "success": false,
+        "effect_pass": false,
+        "mission_outcome": "unproven",
+        "final_angle_deg": 10.661416445296739,
+        "failure_stage": "opening",
+        "final_error_deg": 59.33858355470326,
+        "primary_error": "revolute_door lost established opposing grasp contacts"
+      },
+      "whole": {
+        "success": false,
+        "effect_pass": false,
+        "mission_outcome": "unproven",
+        "final_angle_deg": -7.87933049946155e-05,
+        "failure_stage": "opening",
+        "final_error_deg": 70.000078793305,
+        "primary_error": "robot or door moved during full trajectory planning; discard plan"
+      }
+    },
+    {
+      "asset": "storagefurniture034",
+      "target_angle_deg": 75,
+      "pipeline": {
+        "success": false,
+        "effect_pass": false,
+        "mission_outcome": "unproven",
+        "final_angle_deg": 17.05299135737878,
+        "failure_stage": "opening",
+        "final_error_deg": 57.94700864262122,
+        "primary_error": "revolute_door lost established opposing grasp contacts"
+      },
+      "whole": {
+        "success": true,
+        "effect_pass": true,
+        "mission_outcome": "succeeded",
+        "final_angle_deg": 74.40851795022579,
+        "failure_stage": "passed",
+        "final_error_deg": 0.5914820497742141,
+        "primary_error": null
+      }
+    },
+    {
+      "asset": "storagefurniture075",
+      "target_angle_deg": 80,
+      "pipeline": {
+        "success": false,
+        "effect_pass": false,
+        "mission_outcome": "unproven",
+        "final_angle_deg": 14.854604473003674,
+        "failure_stage": "opening",
+        "final_error_deg": 65.14539552699632,
+        "primary_error": "revolute_door lost established opposing grasp contacts"
+      },
+      "whole": {
+        "success": true,
+        "effect_pass": true,
+        "mission_outcome": "succeeded",
+        "final_angle_deg": 79.07383768166798,
+        "failure_stage": "passed",
+        "final_error_deg": 0.9261623183320182,
+        "primary_error": null
+      }
+    }
+  ]
+}

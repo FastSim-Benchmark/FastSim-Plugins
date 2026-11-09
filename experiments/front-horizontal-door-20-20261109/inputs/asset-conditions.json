@@ -1,0 +1,642 @@
+[
+  {
+    "id": "storagefurniture063",
+    "category": "storagefurniture",
+    "target_joint": "StorageFurniture063_Door3_RevoluteJoint",
+    "target_handle": "StorageFurniture063_Handle2",
+    "door_path": "/root/StorageFurniture063_Door3",
+    "root_xyz_m": [
+      1.304481989426022,
+      0.48480500934017645,
+      0.0
+    ],
+    "root_quat_xyzw": [
+      0.0,
+      0.7071067811865475,
+      0.7071067811865475,
+      0.0
+    ],
+    "scale": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "effective_world_z_scale": 1.8039680508377078,
+    "recommended_opening_deg": 60,
+    "operating_hand": "left",
+    "held_hand": "right",
+    "support_height_m": 0.0,
+    "source_asset_name": "storagefurniture063.usd",
+    "source_asset_sha256": "7018291942c11761fcd8ebfad7a98f498579bf493af7b7b3dea16f0123fe4174",
+    "runtime_asset_sha256": "715bb7f8e738a41b0d94b5dda769b494a86b01de0a3a19b686defe06e169f35b",
+    "handle_geometry_modified_in_completed_round": false
+  },
+  {
+    "id": "storagefurniture064",
+    "category": "storagefurniture",
+    "target_joint": "StorageFurniture064_Door3_RevoluteJoint",
+    "target_handle": "StorageFurniture064_Handle10",
+    "door_path": "/root/StorageFurniture064_Door3",
+    "root_xyz_m": [
+      1.316755979774733,
+      0.7016019908587794,
+      0.0
+    ],
+    "root_quat_xyzw": [
+      0.0,
+      0.7071067811865475,
+      0.7071067811865475,
+      0.0
+    ],
+    "scale": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "effective_world_z_scale": 1.7717619552168349,
+    "recommended_opening_deg": 65,
+    "operating_hand": "left",
+    "held_hand": "right",
+    "support_height_m": 0.0,
+    "source_asset_name": "storagefurniture064.usd",
+    "source_asset_sha256": "a22f1266c843b43a4366f3fddc74c2f1bea69f0d7d82c7cb3fbe746ed1263c3f",
+    "runtime_asset_sha256": "19d6e1519bb736da56e8bb2dba934566004b6571f45a5e7d239b47e2aaa034e8",
+    "handle_geometry_modified_in_completed_round": false
+  },
+  {
+    "id": "storagefurniture052",
+    "category": "storagefurniture",
+    "target_joint": "StorageFurniture052_Door2_RevoluteJoint",
+    "target_handle": "StorageFurniture052_Handle2",
+    "door_path": "/root/StorageFurniture052_Door2",
+    "root_xyz_m": [
+      1.357627012650653,
+      -0.04652298085421358,
+      0.0
+    ],
+    "root_quat_xyzw": [
+      0.0,
+      0.7071067811865475,
+      0.7071067811865475,
+      0.0
+    ],
+    "scale": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "effective_world_z_scale": 2.01311537428219,
+    "recommended_opening_deg": 70,
+    "operating_hand": "left",
+    "held_hand": "right",
+    "support_height_m": 0.0,
+    "source_asset_name": "storagefurniture052.usd",
+    "source_asset_sha256": "b0dee339f11b84975a00e900c3561ae14590de966f0afe19e79ed4fd04982867",
+    "runtime_asset_sha256": "1cf0eb252288326b02b3c1da2c5c213df45b42d7af953a516f4253adc3546387",
+    "handle_geometry_modified_in_completed_round": false
+  },
+  {
+    "id": "storagefurniture071",
+    "category": "storagefurniture",
+    "target_joint": "StorageFurniture071_Door11_StorageFurniture071_Door11_RevoluteJoint",
+    "target_handle": "StorageFurniture071_Handle11",
+    "door_path": "/root/StorageFurniture071_Door11",
+    "root_xyz_m": [
+      1.2773409387250076,
+      1.6407100211202652,
+      0.0
+    ],
+    "root_quat_xyzw": [
+      0.0,
+      0.7071067811865475,
+      0.7071067811865475,
+      0.0
+    ],
+    "scale": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "effective_world_z_scale": 1.0453147684665196,
+    "recommended_opening_deg": 75,
+    "operating_hand": "left",
+    "held_hand": "right",
+    "support_height_m": 0.0,
+    "source_asset_name": "storagefurniture071.usd",
+    "source_asset_sha256": "5c0ff7acc443ae7fd0cef77ef897bf5725e1d65c65cf6944cb44f95a155f59f6",
+    "runtime_asset_sha256": "170e620ea9064fa37c8eacf396e9b55376709a7ce05c9ce481b66e2d1da0752c",
+    "handle_geometry_modified_in_completed_round": false
+  },
+  {
+    "id": "storagefurniture046",
+    "category": "storagefurniture",
+    "target_joint": "StorageFurniture046_Door4_RevoluteJoint",
+    "target_handle": "StorageFurniture046_Handle8",
+    "door_path": "/root/StorageFurniture046_Door4",
+    "root_xyz_m": [
+      1.3336229130042025,
+      0.7633005529927616,
+      0.0
+    ],
+    "root_quat_xyzw": [
+      0.0,
+      0.7071067811865475,
+      0.7071067811865475,
+      0.0
+    ],
+    "scale": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "effective_world_z_scale": 1.0,
+    "recommended_opening_deg": 80,
+    "operating_hand": "left",
+    "held_hand": "right",
+    "support_height_m": 0.0,
+    "source_asset_name": "storagefurniture046.usd",
+    "source_asset_sha256": "ef09067583541707eb5b7901ce548e8bfa393c1a38505cddc7415c87ede743b0",
+    "runtime_asset_sha256": "e8e4a545c3b2a6ef56fdb73959032de0b4e7de1080130b06500968d620c2e3a2",
+    "handle_geometry_modified_in_completed_round": false
+  },
+  {
+    "id": "storagefurniture048",
+    "category": "storagefurniture",
+    "target_joint": "StorageFurniture048_Door5_RevoluteJoint",
+    "target_handle": "StorageFurniture048_Handle12",
+    "door_path": "/root/StorageFurniture048_Door5",
+    "root_xyz_m": [
+      1.3586609581565727,
+      1.1884230128816617,
+      0.0
+    ],
+    "root_quat_xyzw": [
+      0.0,
+      0.7071067811865475,
+      0.7071067811865475,
+      0.0
+    ],
+    "scale": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "effective_world_z_scale": 2.5919239934114655,
+    "recommended_opening_deg": 60,
+    "operating_hand": "left",
+    "held_hand": "right",
+    "support_height_m": 0.0,
+    "source_asset_name": "storagefurniture048.usd",
+    "source_asset_sha256": "a544c2553fbf1213fbb7de003334501a5a1c743b6315c469c64e193e7adac368",
+    "runtime_asset_sha256": "749500e070dba7718a38ed7a5dc184b5e03cc5b07081b46d1dfddf92e82839cb",
+    "handle_geometry_modified_in_completed_round": false
+  },
+  {
+    "id": "storagefurniture055",
+    "category": "storagefurniture",
+    "target_joint": "StorageFurniture055_Door1_RevoluteJoint",
+    "target_handle": "StorageFurniture055_Handle4",
+    "door_path": "/root/StorageFurniture055_Door1",
+    "root_xyz_m": [
+      1.2783200105936356,
+      0.0005470116532764191,
+      0.0
+    ],
+    "root_quat_xyzw": [
+      0.0,
+      0.7071067811865475,
+      0.7071067811865475,
+      0.0
+    ],
+    "scale": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "effective_world_z_scale": 3.1947130078707247,
+    "recommended_opening_deg": 65,
+    "operating_hand": "left",
+    "held_hand": "right",
+    "support_height_m": 0.0,
+    "source_asset_name": "storagefurniture055.usd",
+    "source_asset_sha256": "fedc2ad75be42c4d12295fc9135237424993a3f6e17dd1a59beacb4b37eb747c",
+    "runtime_asset_sha256": "1f64591a13fdfbe38c85cebcdff88a182b6b873a2b6162868c18e5ecee29f730",
+    "handle_geometry_modified_in_completed_round": false
+  },
+  {
+    "id": "storagefurniture054",
+    "category": "storagefurniture",
+    "target_joint": "StorageFurniture054_Door8_RevoluteJoint",
+    "target_handle": "StorageFurniture054_Handle3",
+    "door_path": "/root/StorageFurniture054_Door8",
+    "root_xyz_m": [
+      1.3553320102918363,
+      0.007450979148237946,
+      0.0
+    ],
+    "root_quat_xyzw": [
+      0.0,
+      0.7071067811865475,
+      0.7071067811865475,
+      0.0
+    ],
+    "scale": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "effective_world_z_scale": 4.57563671778742,
+    "recommended_opening_deg": 70,
+    "operating_hand": "left",
+    "held_hand": "right",
+    "support_height_m": 0.0,
+    "source_asset_name": "storagefurniture054.usd",
+    "source_asset_sha256": "41fd833b6143736c1fd98b71769488d4936cc513967990483ced29e58b49a736",
+    "runtime_asset_sha256": "22615526f606e56a009fed7b5f5e872313c27d08de5d4b6a7a7612a4d72e4d0a",
+    "handle_geometry_modified_in_completed_round": false
+  },
+  {
+    "id": "storagefurniture084",
+    "category": "storagefurniture",
+    "target_joint": "StorageFurniture084_Door1_RevoluteJoint",
+    "target_handle": "StorageFurniture084_Handle3",
+    "door_path": "/root/StorageFurniture084_Door1",
+    "root_xyz_m": [
+      1.312020903569578,
+      0.7774109605463251,
+      0.0
+    ],
+    "root_quat_xyzw": [
+      0.0,
+      0.7071067811865475,
+      0.7071067811865475,
+      0.0
+    ],
+    "scale": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "effective_world_z_scale": 1.0,
+    "recommended_opening_deg": 75,
+    "operating_hand": "left",
+    "held_hand": "right",
+    "support_height_m": 0.0,
+    "source_asset_name": "storagefurniture084.usd",
+    "source_asset_sha256": "38dc3e011236c88653266caeacda525858dbf86610c67b1b5ea103c6475a8586",
+    "runtime_asset_sha256": "25bf5510e454a9271bb3d0471209b39d839edd601876caaeef98d19758ff5024",
+    "handle_geometry_modified_in_completed_round": false
+  },
+  {
+    "id": "storagefurniture060",
+    "category": "storagefurniture",
+    "target_joint": "StorageFurniture060_Door3_RevoluteJoint",
+    "target_handle": "StorageFurniture060_Handle7",
+    "door_path": "/root/StorageFurniture060_Door3",
+    "root_xyz_m": [
+      1.3084670251979178,
+      -0.3375590057848368,
+      0.0
+    ],
+    "root_quat_xyzw": [
+      0.0,
+      0.7071067811865475,
+      0.7071067811865475,
+      0.0
+    ],
+    "scale": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "effective_world_z_scale": 1.5614719746304402,
+    "recommended_opening_deg": 80,
+    "operating_hand": "left",
+    "held_hand": "right",
+    "support_height_m": 0.0,
+    "source_asset_name": "storagefurniture060.usd",
+    "source_asset_sha256": "aa03aedcb79eedb31e4e5cab881f4b24186d3704fd49bd966a7775b3b5b2c728",
+    "runtime_asset_sha256": "50eb70bcf3a9721b3d2e3013445d4c65fb662375beca4598993b6b51fc6213d3",
+    "handle_geometry_modified_in_completed_round": false
+  },
+  {
+    "id": "storagefurniture066",
+    "category": "storagefurniture",
+    "target_joint": "StorageFurniture066_Door4_RevoluteJoint",
+    "target_handle": "StorageFurniture066_Handle4",
+    "door_path": "/root/StorageFurniture066_Door4",
+    "root_xyz_m": [
+      1.3845349694835858,
+      0.93703602354271,
+      0.0
+    ],
+    "root_quat_xyzw": [
+      0.0,
+      0.7071067811865475,
+      0.7071067811865475,
+      0.0
+    ],
+    "scale": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "effective_world_z_scale": 1.660134628166067,
+    "recommended_opening_deg": 60,
+    "operating_hand": "left",
+    "held_hand": "right",
+    "support_height_m": 0.0,
+    "source_asset_name": "storagefurniture066.usd",
+    "source_asset_sha256": "f7d8eefd851fad4658e03b84bd0075c8a67fd9a2ebc7071f533b2628c659bf2d",
+    "runtime_asset_sha256": "69e6bcb79436538bcb5dc36156106fd3f373897b273ea89118bded4b2f495cdb",
+    "handle_geometry_modified_in_completed_round": false
+  },
+  {
+    "id": "storagefurniture021",
+    "category": "storagefurniture",
+    "target_joint": "Storagefurniture021_Door2_RevoluteJoint",
+    "target_handle": "Storagefurniture021_Handle2",
+    "door_path": "/root/Storagefurniture021_Door2",
+    "root_xyz_m": [
+      1.3083839667331079,
+      0.301547190885048,
+      0.0
+    ],
+    "root_quat_xyzw": [
+      0.0,
+      0.7071067811865475,
+      0.7071067811865475,
+      0.0
+    ],
+    "scale": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "effective_world_z_scale": 1.7300858463718134,
+    "recommended_opening_deg": 65,
+    "operating_hand": "left",
+    "held_hand": "right",
+    "support_height_m": 0.0,
+    "source_asset_name": "storagefurniture021.usd",
+    "source_asset_sha256": "8a1f5f00f49db62de05147d6ea1ef5013197fa002cf802470bf6b017709e4fdd",
+    "runtime_asset_sha256": "c9f65e77ec7f808269c8c254260175670821ff2da497d6f37d017cdbf619249e",
+    "handle_geometry_modified_in_completed_round": false
+  },
+  {
+    "id": "storagefurniture067",
+    "category": "storagefurniture",
+    "target_joint": "StorageFurniture067_Door2_RevoluteJoint",
+    "target_handle": "StorageFurniture067_Handle4",
+    "door_path": "/root/StorageFurniture067_Door2",
+    "root_xyz_m": [
+      1.3187560009365757,
+      0.21747559113197745,
+      0.0
+    ],
+    "root_quat_xyzw": [
+      0.0,
+      0.7071067811865475,
+      0.7071067811865475,
+      0.0
+    ],
+    "scale": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "effective_world_z_scale": 1.7586423374733409,
+    "recommended_opening_deg": 70,
+    "operating_hand": "left",
+    "held_hand": "right",
+    "support_height_m": 0.0,
+    "source_asset_name": "storagefurniture067.usd",
+    "source_asset_sha256": "21207f69efc70ab38fa024dabe0322aa26ce59bbcddfbe351caa6c07507375e9",
+    "runtime_asset_sha256": "08800785988a974f689428477ce1afa93c7397af043dae7a2b7d788edbc77338",
+    "handle_geometry_modified_in_completed_round": false
+  },
+  {
+    "id": "storagefurniture047",
+    "category": "storagefurniture",
+    "target_joint": "StorageFurniture047_Door2_RevoluteJoint",
+    "target_handle": "StorageFurniture047_Handle2",
+    "door_path": "/root/StorageFurniture047_Door2",
+    "root_xyz_m": [
+      1.3326170886970266,
+      -0.297051021560337,
+      0.0
+    ],
+    "root_quat_xyzw": [
+      0.0,
+      0.7071067811865475,
+      0.7071067811865475,
+      0.0
+    ],
+    "scale": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "effective_world_z_scale": 1.805990567122238,
+    "recommended_opening_deg": 75,
+    "operating_hand": "left",
+    "held_hand": "right",
+    "support_height_m": 0.0,
+    "source_asset_name": "storagefurniture047.usd",
+    "source_asset_sha256": "841f6574c815e539e1c04ca3b740fb6a08c9fc004d8ff7310d7a48b1e7420d2a",
+    "runtime_asset_sha256": "3a087326107a88658975884d019f9ff4ba13de54b7aaed0369dd1cead01e2000",
+    "handle_geometry_modified_in_completed_round": false
+  },
+  {
+    "id": "storagefurniture057",
+    "category": "storagefurniture",
+    "target_joint": "StorageFurniture057_Door1_RevoluteJoint",
+    "target_handle": "StorageFurniture057_Handle8",
+    "door_path": "/root/StorageFurniture057_Door1",
+    "root_xyz_m": [
+      1.312944988016528,
+      0.5130519883530076,
+      0.0
+    ],
+    "root_quat_xyzw": [
+      0.0,
+      0.7071067811865475,
+      0.7071067811865475,
+      0.0
+    ],
+    "scale": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "effective_world_z_scale": 1.8372669150642682,
+    "recommended_opening_deg": 80,
+    "operating_hand": "left",
+    "held_hand": "right",
+    "support_height_m": 0.0,
+    "source_asset_name": "storagefurniture057.usd",
+    "source_asset_sha256": "4984f32161ea17089c68e3beba58cee096c90cfb2bdaf08414b528be47e8bcb9",
+    "runtime_asset_sha256": "0ec85cd1b969853f9892ea7f7ceb54dcc5a1b7185baabcb8056195117fa2709e",
+    "handle_geometry_modified_in_completed_round": false
+  },
+  {
+    "id": "storagefurniture069",
+    "category": "storagefurniture",
+    "target_joint": "StorageFurniture069_Door12_RevoluteJoint",
+    "target_handle": "StorageFurniture069_Handle1",
+    "door_path": "/root/StorageFurniture069_Door12",
+    "root_xyz_m": [
+      1.3639889751469427,
+      0.7901659912438348,
+      0.0
+    ],
+    "root_quat_xyzw": [
+      0.0,
+      0.7071067811865475,
+      0.7071067811865475,
+      0.0
+    ],
+    "scale": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "effective_world_z_scale": 1.8182345764589136,
+    "recommended_opening_deg": 60,
+    "operating_hand": "left",
+    "held_hand": "right",
+    "support_height_m": 0.0,
+    "source_asset_name": "storagefurniture069.usd",
+    "source_asset_sha256": "618934b78109c8315faa29262824c373270164156b86338f7d74ef7a50485ed8",
+    "runtime_asset_sha256": "372802faca080ede430766d0da9168b49204ef39dbce09ec59a1038a21c4ec3d",
+    "handle_geometry_modified_in_completed_round": false
+  },
+  {
+    "id": "storagefurniture070",
+    "category": "storagefurniture",
+    "target_joint": "StorageFurniture070_Door5_RevoluteJoint",
+    "target_handle": "StorageFurniture070_Handle6",
+    "door_path": "/root/StorageFurniture070_Door5",
+    "root_xyz_m": [
+      1.334947951566622,
+      1.1725540214776893,
+      0.0
+    ],
+    "root_quat_xyzw": [
+      0.0,
+      0.7071067811865475,
+      0.7071067811865475,
+      0.0
+    ],
+    "scale": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "effective_world_z_scale": 1.8680308572253006,
+    "recommended_opening_deg": 65,
+    "operating_hand": "left",
+    "held_hand": "right",
+    "support_height_m": 0.0,
+    "source_asset_name": "storagefurniture070.usd",
+    "source_asset_sha256": "9a8834cd799ba12fde78cdcb15bfd07b5af8e52a13d1b1d80497caf9736d5d93",
+    "runtime_asset_sha256": "8bf8e024582e98cdf89f2f27af1c1536ee8804f2e51b7a4796d11a2865841f50",
+    "handle_geometry_modified_in_completed_round": false
+  },
+  {
+    "id": "storagefurniture074",
+    "category": "storagefurniture",
+    "target_joint": "StorageFurniture074_Door2_RevoluteJoint",
+    "target_handle": "StorageFurniture074_Handle2",
+    "door_path": "/root/StorageFurniture074_Door2",
+    "root_xyz_m": [
+      1.3579000012827658,
+      0.21356451957160838,
+      0.0
+    ],
+    "root_quat_xyzw": [
+      0.0,
+      0.7071067811865475,
+      0.7071067811865475,
+      0.0
+    ],
+    "scale": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "effective_world_z_scale": 2.0062934425516468,
+    "recommended_opening_deg": 70,
+    "operating_hand": "left",
+    "held_hand": "right",
+    "support_height_m": 0.0,
+    "source_asset_name": "storagefurniture074.usd",
+    "source_asset_sha256": "54b6081c549dfbf012cfeb76973b96179e05c6e881e95ecd2a91408b7ad67171",
+    "runtime_asset_sha256": "bcb404f791df57dc5528b643918b639a8e92ecdb49f068927aad68e4e3b40a11",
+    "handle_geometry_modified_in_completed_round": false
+  },
+  {
+    "id": "storagefurniture034",
+    "category": "storagefurniture",
+    "target_joint": "StorageFurniture034_Door3_RevoluteJoint",
+    "target_handle": "StorageFurniture034_Handle3",
+    "door_path": "/root/StorageFurniture034_Door3",
+    "root_xyz_m": [
+      1.337745532700111,
+      0.28241439495972787,
+      0.0
+    ],
+    "root_quat_xyzw": [
+      0.0,
+      0.7071067811865475,
+      0.7071067811865475,
+      0.0
+    ],
+    "scale": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "effective_world_z_scale": 2.125173715537398,
+    "recommended_opening_deg": 75,
+    "operating_hand": "left",
+    "held_hand": "right",
+    "support_height_m": 0.0,
+    "source_asset_name": "storagefurniture034.usd",
+    "source_asset_sha256": "4839d42c6649a0dd69285fb8b52822b9027a77571a800b37bad62f211d9350fc",
+    "runtime_asset_sha256": "9cf628249a30f18be8c4dce0c3067a30d28ec4edb171c9df05bdbc849cc4b11c",
+    "handle_geometry_modified_in_completed_round": false
+  },
+  {
+    "id": "storagefurniture075",
+    "category": "storagefurniture",
+    "target_joint": "StorageFurniture075_Door2_RevoluteJoint",
+    "target_handle": "StorageFurniture075_Handle2",
+    "door_path": "/root/StorageFurniture075_Door2",
+    "root_xyz_m": [
+      1.326532997559992,
+      0.28810550080395725,
+      0.0
+    ],
+    "root_quat_xyzw": [
+      0.0,
+      0.7071067811865475,
+      0.7071067811865475,
+      0.0
+    ],
+    "scale": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "effective_world_z_scale": 2.294188368153933,
+    "recommended_opening_deg": 80,
+    "operating_hand": "left",
+    "held_hand": "right",
+    "support_height_m": 0.0,
+    "source_asset_name": "storagefurniture075.usd",
+    "source_asset_sha256": "3940ae75c3035d434059ee7ab34dc78bfa1146131ceb1b20de2a98c122689167",
+    "runtime_asset_sha256": "be47e6c2f8364c451c5e8aebd4f8c66b1c0405538e175788013b734991f714d7",
+    "handle_geometry_modified_in_completed_round": false
+  }
+]

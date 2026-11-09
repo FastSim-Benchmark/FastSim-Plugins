@@ -1,0 +1,222 @@
+[
+  {
+    "id": "storagefurniture063",
+    "front_angle_deg": 0.0,
+    "plane_tilt_deg": 0.0,
+    "actual_tip_contact_depths_mm": [
+      11.066009470003275,
+      11.066156060527188
+    ],
+    "minimum_native_door_gap_mm": 2.2381365284092936,
+    "static_geometry_passed": true
+  },
+  {
+    "id": "storagefurniture064",
+    "front_angle_deg": 0.0,
+    "plane_tilt_deg": 0.0,
+    "actual_tip_contact_depths_mm": [
+      11.066006889912355,
+      11.066158177201357
+    ],
+    "minimum_native_door_gap_mm": 3.076825221549957,
+    "static_geometry_passed": true
+  },
+  {
+    "id": "storagefurniture052",
+    "front_angle_deg": 0.0,
+    "plane_tilt_deg": 0.0,
+    "actual_tip_contact_depths_mm": [
+      11.066009470003301,
+      11.066156060527188
+    ],
+    "minimum_native_door_gap_mm": 3.041637138625007,
+    "static_geometry_passed": true
+  },
+  {
+    "id": "storagefurniture071",
+    "front_angle_deg": 0.0,
+    "plane_tilt_deg": 0.0,
+    "actual_tip_contact_depths_mm": [
+      11.066006889912384,
+      11.066158487041927
+    ],
+    "minimum_native_door_gap_mm": 2.4167486656388233,
+    "static_geometry_passed": true
+  },
+  {
+    "id": "storagefurniture046",
+    "front_angle_deg": 0.0,
+    "plane_tilt_deg": 0.0,
+    "actual_tip_contact_depths_mm": [
+      11.066002782429363,
+      11.066162298069033
+    ],
+    "minimum_native_door_gap_mm": 2.4094018687931165,
+    "static_geometry_passed": true
+  },
+  {
+    "id": "storagefurniture048",
+    "front_angle_deg": 0.0,
+    "plane_tilt_deg": 0.0,
+    "actual_tip_contact_depths_mm": [
+      11.066004714439748,
+      11.06616066251026
+    ],
+    "minimum_native_door_gap_mm": 2.3511464436839162,
+    "static_geometry_passed": true
+  },
+  {
+    "id": "storagefurniture055",
+    "front_angle_deg": 0.0,
+    "plane_tilt_deg": 0.0,
+    "actual_tip_contact_depths_mm": [
+      8.96700904089734,
+      8.967157100537415
+    ],
+    "minimum_native_door_gap_mm": 1.403161674620166,
+    "static_geometry_passed": true
+  },
+  {
+    "id": "storagefurniture054",
+    "front_angle_deg": 0.0,
+    "plane_tilt_deg": 0.0,
+    "actual_tip_contact_depths_mm": [
+      11.066009470003301,
+      11.066156060527188
+    ],
+    "minimum_native_door_gap_mm": 2.723981844119403,
+    "static_geometry_passed": true
+  },
+  {
+    "id": "storagefurniture084",
+    "front_angle_deg": 0.0,
+    "plane_tilt_deg": 0.0,
+    "actual_tip_contact_depths_mm": [
+      18.98669035226129,
+      18.986811982251677
+    ],
+    "minimum_native_door_gap_mm": 1.2405922029780319,
+    "static_geometry_passed": true
+  },
+  {
+    "id": "storagefurniture060",
+    "front_angle_deg": 0.0,
+    "plane_tilt_deg": 0.0,
+    "actual_tip_contact_depths_mm": [
+      11.066006889912384,
+      11.066158177201386
+    ],
+    "minimum_native_door_gap_mm": 3.2451354312833347,
+    "static_geometry_passed": true
+  },
+  {
+    "id": "storagefurniture066",
+    "front_angle_deg": 0.0,
+    "plane_tilt_deg": 0.0,
+    "actual_tip_contact_depths_mm": [
+      14.182489894398298,
+      14.18264097923011
+    ],
+    "minimum_native_door_gap_mm": 1.301342252670892,
+    "static_geometry_passed": true
+  },
+  {
+    "id": "storagefurniture021",
+    "front_angle_deg": 0.0,
+    "plane_tilt_deg": 0.0,
+    "actual_tip_contact_depths_mm": [
+      15.704641451912444,
+      15.704733165429586
+    ],
+    "minimum_native_door_gap_mm": 1.2111388809182586,
+    "static_geometry_passed": true
+  },
+  {
+    "id": "storagefurniture067",
+    "front_angle_deg": 0.0,
+    "plane_tilt_deg": 0.0,
+    "actual_tip_contact_depths_mm": [
+      14.709280343677023,
+      14.70943139166428
+    ],
+    "minimum_native_door_gap_mm": 1.4319213325352713,
+    "static_geometry_passed": true
+  },
+  {
+    "id": "storagefurniture047",
+    "front_angle_deg": 0.0,
+    "plane_tilt_deg": 0.0,
+    "actual_tip_contact_depths_mm": [
+      11.066010192838288,
+      11.066155352642355
+    ],
+    "minimum_native_door_gap_mm": 3.0786298065440527,
+    "static_geometry_passed": true
+  },
+  {
+    "id": "storagefurniture057",
+    "front_angle_deg": 0.0,
+    "plane_tilt_deg": 0.0,
+    "actual_tip_contact_depths_mm": [
+      14.709280351996895,
+      14.709431399987594
+    ],
+    "minimum_native_door_gap_mm": 1.0807236239448856,
+    "static_geometry_passed": true
+  },
+  {
+    "id": "storagefurniture069",
+    "front_angle_deg": 0.0,
+    "plane_tilt_deg": 0.0,
+    "actual_tip_contact_depths_mm": [
+      16.8067035942579,
+      16.806849181943974
+    ],
+    "minimum_native_door_gap_mm": 1.4039746729788272,
+    "static_geometry_passed": true
+  },
+  {
+    "id": "storagefurniture070",
+    "front_angle_deg": 0.0,
+    "plane_tilt_deg": 0.0,
+    "actual_tip_contact_depths_mm": [
+      11.065984641796007,
+      11.06618065768017
+    ],
+    "minimum_native_door_gap_mm": 4.037013603162863,
+    "static_geometry_passed": true
+  },
+  {
+    "id": "storagefurniture074",
+    "front_angle_deg": 0.0,
+    "plane_tilt_deg": 0.0,
+    "actual_tip_contact_depths_mm": [
+      14.182572951597304,
+      14.182667767002222
+    ],
+    "minimum_native_door_gap_mm": 1.1900106008544629,
+    "static_geometry_passed": true
+  },
+  {
+    "id": "storagefurniture034",
+    "front_angle_deg": 0.0,
+    "plane_tilt_deg": 0.0,
+    "actual_tip_contact_depths_mm": [
+      16.75930183590453,
+      16.759382308173684
+    ],
+    "minimum_native_door_gap_mm": 2.2910257692926352,
+    "static_geometry_passed": true
+  },
+  {
+    "id": "storagefurniture075",
+    "front_angle_deg": 0.0,
+    "plane_tilt_deg": 0.0,
+    "actual_tip_contact_depths_mm": [
+      14.182467167695195,
+      14.182659193206797
+    ],
+    "minimum_native_door_gap_mm": 1.4016168149737362,
+    "static_geometry_passed": true
+  }
+]
