@@ -453,6 +453,21 @@ class RevoluteDoorExecution:
         # Rigid-grasp tracking uses the Motion's nominal lookahead;
         # the chord sagitta and joint-rate envelope additionally bound it.
         horizon = self.goal.lookahead if self.rigid_grasp_tracking else self.config.alignment_tolerance_rad
+        if self.single_grasp_tracking:
+            from .grasp_progress import grasp_progress_scale
+
+            scale = grasp_progress_scale(
+                self.diagnostics["single_transverse_error_m"],
+                self.diagnostics["inclination_error_rad"],
+                self.config.alignment_tolerance_m,
+                self.config.alignment_tolerance_rad,
+                tangential_error_m=self.diagnostics["single_tangential_error_m"],
+            )
+            self.diagnostics["single_progress_scale"] = scale
+            # Slow new arc progress, not the bounded preload supporting the
+            # current grasp. Scaling their sum can move the reference behind
+            # the measured tool and cancel advancement far from the goal.
+            horizon *= scale
         if self._pull_grasp_lead_active():
             horizon += self._single_compliance_lead
             # Brake from measured angle differences, not backend-reported
@@ -569,9 +584,11 @@ class RevoluteDoorExecution:
         """Budget for measured angular grasp deflection without moving its anchor.
 
         The nominal arc lead can otherwise be consumed almost entirely by the
-        supported tool/door offset. Only an established grasp may add one nominal
-        lead of compensation; filtering and the existing geometric/rate envelope
-        still constrain the reference. This is not a contact-force estimate.
+        supported tool/door offset. An established single grasp may compensate
+        within the existing geometric/rate envelope independently of its nominal
+        progress speed. Serial pulling retains its nominal-lead allowance.
+        Filtering and the final total-reference cap still apply. This is not a
+        contact-force estimate.
         """
         import numpy as np
 
@@ -582,7 +599,11 @@ class RevoluteDoorExecution:
         if min(np.linalg.norm(reference), np.linalg.norm(actual)) <= self.config.alignment_tolerance_m:
             raise RuntimeError("door grasp radius is unresolved at the model alignment precision")
         deflection = math.atan2(float(axis @ np.cross(reference, actual)), float(reference @ actual))
-        allowance = min(self.goal.lookahead, max(0., self.goal.direction*deflection)) if retained else 0.
+        allowance = 0.
+        if retained:
+            limit = (self._opening_reference_cap(hinge, axis, reference_point, current_tip)
+                     if self.single_grasp_tracking else self.goal.lookahead)
+            allowance = min(limit, max(0., self.goal.direction*deflection))
         self._single_compliance_lead += -math.expm1(-4*self.config.dt)*(allowance-self._single_compliance_lead)
         prefix = "single" if self.single_grasp_tracking else "serial_pull"
         self.diagnostics.update({f"{prefix}_grasp_deflection_rad": deflection,
@@ -2063,7 +2084,7 @@ class RevoluteDoorExecution:
                 self.motion.door.target_angle_rad,
                 # Single-grasp progress has an explicit nominal arc budget;
                 # geometry and joint-rate envelopes remain independent caps.
-                lookahead=.03 if self.single_grasp_tracking else .015,
+                lookahead=0.0125 if self.single_grasp_tracking else .015,
             )
         # The native detector owns completion and timestamp freshness. Its
         # fixed-lookahead return is unused: the reference below is adaptive.
@@ -2101,6 +2122,20 @@ class RevoluteDoorExecution:
             "grasp_error_door_xyz_m": (door.rotation.T @ (current_tip - reference_point)).tolist(),
         }
         self._active_hand_phase_diagnostics()
+        if self.single_grasp_tracking:
+            tangent = np.cross(axis, reference_point-hinge.translation)
+            radius = float(np.linalg.norm(tangent))
+            if radius > self.config.alignment_tolerance_m:
+                tangent /= radius
+                error = current_tip-reference_point
+                transverse = error-tangent*float(tangent @ error)
+                self.diagnostics["single_transverse_error_m"] = float(np.linalg.norm(transverse))
+                self.diagnostics["single_tangential_error_m"] = abs(float(tangent @ error))
+            else:
+                # An already reached goal can hold without an arc direction.
+                # Existing reference validation rejects unresolved advancement.
+                self.diagnostics["single_transverse_error_m"] = None
+                self.diagnostics["single_tangential_error_m"] = None
         self._last_timestamp = state.timestamp
         self._last_angle = state.measured_angle
         if self.push_contact is not None:

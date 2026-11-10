@@ -313,7 +313,8 @@ def test_sequential_executions_reuse_prepared_model_and_osqp(native_backend):
 
 
 @pytest.mark.parametrize("radius,dt,speed,expected_angle", [
-    (0.2, 0.01, 0.7, 0.03),
+    (0.2, 0.01, 0.7, 0.0125),
+    (0.1, 0.01, 0.7, 0.0125),
     (1.0, 0.01, 0.7, 0.007),
     (1.0, 0.002, 0.7, 0.0014),
     (1.0, 0.01, 0.1, 0.001),
@@ -333,6 +334,87 @@ def test_reference_advance_uses_radius_period_and_joint_speed(native_backend, ra
     assert angle == pytest.approx(expected_angle)
     assert radius * angle <= config.dt * min(speed, 1.0) + 1e-12
     assert angle <= execution.goal.lookahead
+
+
+def test_single_grasp_slip_reduces_arc_without_recapturing_anchor(native_backend):
+    import numpy as np
+
+    execution = start_door(native_backend, decode_motion(document(), "$"))
+    observed = state()
+    execution.step(observed)
+    anchor = execution.ee_in_door.copy()
+    args = (observed.hinge_pose, observed.hinge_axis, np.zeros(3), np.zeros(3))
+    nominal = execution._opening_lookahead(*args)
+    execution.diagnostics["single_transverse_error_m"] = 2 * execution.config.alignment_tolerance_m
+    reduced = execution._opening_lookahead(*args)
+    assert 0 < reduced < nominal
+    assert execution.diagnostics["single_progress_scale"] == pytest.approx(.0625)
+    np.testing.assert_array_equal(execution.ee_in_door, anchor)
+    execution.diagnostics["single_transverse_error_m"] = 0.
+    assert execution._opening_lookahead(*args) == pytest.approx(nominal)
+
+
+def test_single_grasp_slowdown_preserves_supported_pull_preload(native_backend):
+    import numpy as np
+    import pinocchio as pin
+
+    execution = start_door(native_backend, decode_motion(document(), "$"))
+    observed = replace(state(), hinge_pose=pin.SE3(np.eye(3), np.array([0., -.38, 0.])))
+    execution.step(observed)
+    # Observed stable grasp: slowing progress must not put its reference behind
+    # the supported tool deflection while substantial door travel remains.
+    execution._single_compliance_lead = .0124
+    execution.diagnostics.update(single_transverse_error_m=0., inclination_error_rad=0.,
+                                 single_tangential_error_m=.00475, measured_angle_rate_rad_s=0.)
+    advance = execution._opening_lookahead(observed.hinge_pose, observed.hinge_axis, np.zeros(3), np.zeros(3))
+    assert execution._single_compliance_lead < advance < execution._single_compliance_lead + execution.goal.lookahead
+    assert 0 < execution.diagnostics["single_progress_scale"] < 1
+
+
+def test_supported_deflection_can_exceed_slow_nominal_lead_within_geometric_cap(native_backend):
+    import numpy as np
+    import pinocchio as pin
+
+    execution = start_door(native_backend, decode_motion(document(), "$"))
+    radius, deflection = .38, .014
+    observed = replace(state(), hinge_pose=pin.SE3(np.eye(3), np.array([0., -radius, 0.])))
+    execution.step(observed)
+    reference = np.zeros(3)
+    tool = np.array([-radius*math.sin(deflection), radius*(math.cos(deflection)-1), 0.])
+    execution.diagnostics.update(single_transverse_error_m=0., inclination_error_rad=0.,
+        single_tangential_error_m=radius*math.sin(deflection), measured_angle_rate_rad_s=0.)
+    cap = execution._opening_reference_cap(observed.hinge_pose, observed.hinge_axis, reference, tool)
+    assert execution.goal.lookahead < deflection < cap
+    for _ in range(200):
+        execution._update_grasp_progress_lead(observed.hinge_pose, observed.hinge_axis, reference, tool, True)
+    advance = execution._opening_lookahead(observed.hinge_pose, observed.hinge_axis, reference, tool)
+    # Reducing intentional arc speed must not also remove the compensation
+    # needed to sustain an already retained grasp under load.
+    assert execution._single_compliance_lead > execution.goal.lookahead
+    assert deflection < advance <= cap
+    for _ in range(200):
+        execution._update_grasp_progress_lead(observed.hinge_pose, observed.hinge_axis, reference, tool, False)
+    assert execution._single_compliance_lead < 1e-5
+
+
+def test_single_grasp_compensation_and_total_reference_remain_rate_bounded(native_backend):
+    import numpy as np
+    import pinocchio as pin
+
+    execution = start_door(native_backend, decode_motion(document(), "$"))
+    radius, deflection = .38, .2
+    observed = replace(state(), hinge_pose=pin.SE3(np.eye(3), np.array([0., -radius, 0.])))
+    execution.step(observed)
+    reference = np.zeros(3)
+    tool = np.array([-radius*math.sin(deflection), radius*(math.cos(deflection)-1), 0.])
+    cap = execution._opening_reference_cap(observed.hinge_pose, observed.hinge_axis, reference, tool)
+    assert cap < deflection
+    execution.diagnostics.update(single_transverse_error_m=0., inclination_error_rad=0.,
+        single_tangential_error_m=radius*math.sin(deflection), measured_angle_rate_rad_s=0.)
+    for _ in range(200):
+        execution._update_grasp_progress_lead(observed.hinge_pose, observed.hinge_axis, reference, tool, True)
+    assert 0 < execution._single_compliance_lead <= cap
+    assert execution._opening_lookahead(observed.hinge_pose, observed.hinge_axis, reference, tool) <= cap
 
 
 def test_small_door_has_smaller_reference_arc(native_backend):

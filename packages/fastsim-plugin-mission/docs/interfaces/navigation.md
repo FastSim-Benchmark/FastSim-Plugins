@@ -55,7 +55,7 @@ geometry fails closed. The derived moving minimum/maximum and both fixed margins
 are retained in navigation provenance. None is a YAML or solver setting.
 
 Resource-backed entries use FastSim `0.1.0a20`'s public batch geometry contract.
-The relevant resource count shares the 8,192-entry relevant-geometry ceiling;
+The relevant resource count shares the 65,536-entry relevant-geometry ceiling;
 resource resolution still uses batches of at most 4,096 entries. Per-resource
 and aggregate byte limits remain enforced, and no obstacle is truncated to fit
 either ceiling.
@@ -136,8 +136,16 @@ solver path geometry, and only lifts yaw to the current raw joint winding.
 Before control submission, Mission also checks the attempt's Task logical payload
 selection and the observed object-to-anchor relation against the fresh capture.
 A changed selection, missing or ambiguous object/link, incompatible frame, or
-relative pose drift beyond 1 mm or 1 mrad rejects the handoff. These fixed
-Mission limits apply to the complete 3D relation, including roll and pitch.
+relative translation beyond 1 mm rejects the handoff. Angular drift uses the
+selected object's explicitly declared `planning_capture_tolerances.angular_rad`,
+projected by FastSim in `PlanningCaptureView.object_angular_tolerances`; without
+a declaration the limit remains 0.001 rad. This applies to the complete 3D
+relation, including roll and pitch. For example, 0.008726646259971648 rad is 0.5
+degrees. The policy itself must remain identical between captures. Mission
+requires the matching capture API, rejects unsupported builds, and does not
+introduce a separate Mission tolerance setting. The navigation-world builder also
+stamps that per-object angle into its observed anchor witness; revalidation
+rejects a changed policy and uses the same limit when comparing the fresh witness.
 Retry and restore invalidate the corresponding logical view. This Task check
 supplements the public planning seal; it does not relax Core freshness checks or
 write synthetic physical attachment facts into the captured scene.

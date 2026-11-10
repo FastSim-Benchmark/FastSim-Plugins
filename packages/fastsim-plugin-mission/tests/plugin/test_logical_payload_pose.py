@@ -55,6 +55,7 @@ def _fixture():
         capture_id="capture-c0", run_id="run", plan_digest="a" * 64,
         generation=1, session_id="session", plugin_instance_id="plugin",
         authorization_digest="d" * 64, profile="collision-aware",
+        object_angular_tolerances=(),
         publication=SimpleNamespace(sim_tick=10),
         scene_catalog=SimpleNamespace(links=(SimpleNamespace(
             entity_id="robot", link_id="robot/tool", authored_name="tool",
@@ -454,3 +455,80 @@ def test_actual_checkpoint_restores_selection_token_but_rejects_old_capture_epoc
         await plugin.close()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(("translation", "rotation", "accepted"), (
+    (.0005, .008, True), (0., .0088, False), (.001001, .002, False),
+    (0., .005236, True),
+))
+def test_declared_object_policy_controls_only_its_angular_handoff(translation, rotation, accepted):
+    plugin, target, planned, _motion, _root = _fixture()
+    planned.object_angular_tolerances = (("cup", math.radians(.5)),)
+    bindings = plugin._logical_payload_bindings(planned, target)
+    witnesses = plugin._captured_logical_payload_witnesses(planned, target, bindings)
+    fresh = copy.deepcopy(planned)
+    fresh.publication.sim_tick = 11
+    fresh.scene_state.entity_states[0].pose = _pose((1. + translation, 2., 3.), math.pi / 2 + rotation)
+    if accepted:
+        plugin._validate_logical_payload_witnesses(planned, fresh, target, bindings, witnesses)
+    else:
+        with pytest.raises(PlanningCaptureError, match="slipped"):
+            plugin._validate_logical_payload_witnesses(planned, fresh, target, bindings, witnesses)
+
+
+def test_handoff_rejects_policy_drift_with_same_run_identity():
+    plugin, target, planned, _motion, _root = _fixture()
+    planned.object_angular_tolerances = (("cup", math.radians(.5)),)
+    bindings = plugin._logical_payload_bindings(planned, target)
+    witnesses = plugin._captured_logical_payload_witnesses(planned, target, bindings)
+    fresh = copy.deepcopy(planned)
+    fresh.object_angular_tolerances = (("cup", math.radians(1.)),)
+    with pytest.raises(PluginContractError, match="authority or epoch"):
+        plugin._validate_logical_payload_witnesses(planned, fresh, target, bindings, witnesses)
+
+
+@pytest.mark.parametrize("rotation", [0., 1e-7])
+def test_explicit_zero_handoff_accepts_only_unchanged_relative_rotation(rotation):
+    plugin, target, planned, _motion, _root = _fixture()
+    planned.object_angular_tolerances = (("cup", 0.),)
+    bindings = plugin._logical_payload_bindings(planned, target)
+    witnesses = plugin._captured_logical_payload_witnesses(planned, target, bindings)
+    fresh = copy.deepcopy(planned)
+    fresh.scene_state.entity_states[0].pose = _pose((1., 2., 3.), math.pi / 2 + rotation)
+    if rotation:
+        with pytest.raises(PlanningCaptureError, match="slipped"):
+            plugin._validate_logical_payload_witnesses(planned, fresh, target, bindings, witnesses)
+    else:
+        plugin._validate_logical_payload_witnesses(planned, fresh, target, bindings, witnesses)
+
+
+def test_other_objects_policy_does_not_relax_selected_payload():
+    plugin, target, planned, _motion, _root = _fixture()
+    planned.object_angular_tolerances = (("another-object", math.radians(.5)),)
+    bindings = plugin._logical_payload_bindings(planned, target)
+    witnesses = plugin._captured_logical_payload_witnesses(planned, target, bindings)
+    fresh = copy.deepcopy(planned)
+    fresh.scene_state.entity_states[0].pose = _pose((1., 2., 3.), math.pi / 2 + .002)
+    with pytest.raises(PlanningCaptureError, match="slipped"):
+        plugin._validate_logical_payload_witnesses(planned, fresh, target, bindings, witnesses)
+
+
+def test_explicit_angle_policy_preserves_euclidean_one_mm_translation():
+    plugin, target, planned, _motion, _root = _fixture()
+    planned.object_angular_tolerances = (("cup", math.radians(.5)),)
+    bindings = plugin._logical_payload_bindings(planned, target)
+    witnesses = plugin._captured_logical_payload_witnesses(planned, target, bindings)
+    fresh = copy.deepcopy(planned)
+    fresh.scene_state.entity_states[0].pose = _pose((1.0008, 2.0008, 3.), math.pi / 2 + .002)
+    with pytest.raises(PlanningCaptureError, match="slipped"):
+        plugin._validate_logical_payload_witnesses(planned, fresh, target, bindings, witnesses)
+
+
+def test_unsupported_capture_api_fails_explicitly():
+    plugin, target, planned, _motion, _root = _fixture()
+    bindings = plugin._logical_payload_bindings(planned, target)
+    witnesses = plugin._captured_logical_payload_witnesses(planned, target, bindings)
+    fresh = copy.deepcopy(planned)
+    del fresh.object_angular_tolerances
+    with pytest.raises(PluginContractError, match="requires FastSim capture object angular policies"):
+        plugin._validate_logical_payload_witnesses(planned, fresh, target, bindings, witnesses)

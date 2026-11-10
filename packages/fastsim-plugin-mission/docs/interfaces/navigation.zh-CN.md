@@ -42,7 +42,7 @@ world-Z 最小值与最大值派生高度查询区间。下界在 moving minimum
 geometry 会 fail closed。派生的 moving 最小/最大高度及两个固定余量均写入 navigation
 provenance，但都不是 YAML 或 solver 配置。
 
-相关 resource 数量与相关 geometry 共用 8,192 条上限，资源解析仍按每批最多 4,096 条
+相关 resource 数量与相关 geometry 共用 65,536 条上限，资源解析仍按每批最多 4,096 条
 执行。单资源及总字节数限制继续生效，不会为满足数量上限而截断障碍物。
 
 resource-backed entry 使用 FastSim `0.1.0a20` 的公共 batch geometry 契约。Mission
@@ -102,8 +102,13 @@ Mission 在规划、debug 生成和控制交接期间保留并续租原始 colli
 
 提交控制前，Mission 还会核对本次 attempt 的 Task 逻辑负载选择，以及新 capture 实测的
 物体到锚点关系。选择变化、物体或 link 缺失或不唯一、frame 不一致，或相对位姿漂移超出
-1 mm 或 1 mrad 时，拒绝 handoff。这两项是 Mission 固定容差，检查完整三维关系，包括
-roll 和 pitch。retry 与 restore 会使对应逻辑视图失效。这项
+1 mm 时，拒绝 handoff。角度共用所选物体显式声明的
+`planning_capture_tolerances.angular_rad`，由 FastSim 通过
+`PlanningCaptureView.object_angular_tolerances` 投影；未声明时仍为 0.001rad。
+该检查适用于包含 roll/pitch 的完整三维关系，例如 0.008726646259971648rad 为 0.5°。
+两次 capture 的策略本身必须完全相同。缺少该公开字段的构建会明确拒绝，不额外
+维护第二份 Mission 门槛。导航世界构造器也将该物体角度策略固定在实测锚点证据中；
+复核时拒绝策略变化，并使用同一门槛比较新证据。retry 与 restore 会使对应逻辑视图失效。这项
 Task 检查补充公共 planning seal，不放宽 Core 新鲜性检查，也不向 captured scene 写入
 虚构的物理 attachment 事实。
 

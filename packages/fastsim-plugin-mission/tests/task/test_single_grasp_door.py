@@ -87,6 +87,8 @@ def test_single_grasp_uses_nominal_lookahead_subject_to_geometry_and_rates(singl
 def test_measured_forward_rate_brakes_advance_without_amplifying_reverse(single_grasp, rate, expected, direction):
     _, execution, observed, _ = single_grasp
     execution.step(observed)
+    # Isolate measured-rate braking from the separately tested nominal-lead calibration.
+    execution.goal.lookahead = .03
     execution.goal.direction = direction
     execution.diagnostics["measured_angle_rate_rad_s"] = direction*rate
     angle = execution._opening_lookahead(observed.hinge_pose, observed.hinge_axis,
@@ -172,7 +174,11 @@ def test_bounded_terminal_bias_reaches_measured_goal_with_compliant_grasp(tmp_pa
         assert abs(target-angle) <= execution.goal.tolerance
         assert max(abs(value) for value in leads) <= 2*execution.goal.lookahead
         assert abs(execution.diagnostics["single_angle_bias_rad"]) <= 2*execution.goal.lookahead
-        assert len(leads) < 120, "Supported deflection must not consume nearly all nominal progress."
+        # A deliberately smaller nominal lead allows proportionally slower travel;
+        # a saturated compensation allowance must still not consume that travel.
+        assert len(leads) < 120 * (.03/execution.goal.lookahead), (
+            "Supported deflection must not consume nearly all nominal progress."
+        )
         assert len(quiet_samples) >= 3 and quiet_samples[-1][0]-quiet_samples[-3][0] >= 2
         # Keeping the last applied command retains the same loaded equilibrium.
         held_angle = direction*max(0., direction*command.positions["hand"]-load)
@@ -194,7 +200,9 @@ def test_terminal_hold_requires_fresh_stationary_window_and_recovers_after_leavi
         assert not execution.step(replace(observed, timestamp=time, measured_angle=angle)).done
     assert execution.goal.done, "The native detector is latched but must not bypass the window."
     bias = execution.diagnostics["single_angle_bias_rad"]
-    assert not execution.step(replace(observed, timestamp=1.4, measured_angle=target-.012)).done
+    departure = 1.2*execution.goal.tolerance
+    assert execution.goal.tolerance < departure < execution.goal.lookahead
+    assert not execution.step(replace(observed, timestamp=1.4, measured_angle=target-departure)).done
     assert not execution.diagnostics["single_terminal_hold"]
     assert execution.diagnostics["single_angle_bias_rad"] != bias
     assert not execution.step(replace(observed, timestamp=1.5, measured_angle=target)).done
@@ -220,9 +228,11 @@ def test_terminal_hold_rejects_small_persistent_in_band_oscillation(single_grasp
 def test_delayed_capture_integrates_one_config_interval_and_duplicate_cannot_reintegrate(single_grasp):
     _, execution, observed, _ = single_grasp
     execution.step(observed)
-    near = replace(observed, timestamp=50., measured_angle=execution.motion.door.target_angle_rad-.01)
+    remaining = 1.2*execution.goal.tolerance
+    assert execution.goal.tolerance < remaining < execution.goal.lookahead
+    near = replace(observed, timestamp=50., measured_angle=execution.motion.door.target_angle_rad-remaining)
     assert not execution.step(near).done
-    expected = min(1., 4*execution.config.dt)*.01
+    expected = min(1., 4*execution.config.dt)*remaining
     assert execution.diagnostics["single_angle_bias_rad"] == pytest.approx(expected)
     bias = execution._single_angle_bias
     with pytest.raises(ValueError, match="fresh"):
@@ -279,7 +289,8 @@ def test_progress_compensation_is_bounded_and_frame_invariant(single_grasp, dire
     for _ in range(30):
         far = hinge.act(np.array([radius*np.cos(.2), direction*radius*np.sin(.2), .2]))
         execution._update_grasp_progress_lead(hinge, axis, reference, far, True)
-        assert 0. <= execution._single_compliance_lead <= execution.goal.lookahead
+        cap = execution._opening_reference_cap(hinge, axis, reference, far)
+        assert 0. <= execution._single_compliance_lead <= cap
     before = execution._single_compliance_lead
     execution._update_grasp_progress_lead(hinge, axis, reference, tip, False)
     assert 0. <= execution._single_compliance_lead < before

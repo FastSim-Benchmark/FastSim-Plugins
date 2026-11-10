@@ -70,7 +70,7 @@ _MAX_MAP_CELLS = 1_000_000
 _VERTICAL_CONTACT_EPSILON_M = 1.0e-4
 _VERTICAL_UPWARD_ALLOWANCE_M = 0.05
 _ROUND_SHAPE_SIDES = 20
-_MAX_RELEVANT_GEOMETRIES = 8192
+_MAX_RELEVANT_GEOMETRIES = 65_536
 _MAX_CAPTURE_GEOMETRIES = 100_000
 _MAX_RESOURCE_COUNT = _MAX_RELEVANT_GEOMETRIES
 _RESOURCE_RESOLVE_BATCH_SIZE = 4096
@@ -317,6 +317,7 @@ class _NavigationLogicalWitness:
     object_entity_id: str
     anchor_link_id: str
     anchor_T_object: Pose
+    angular_tolerance_rad: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -1741,6 +1742,7 @@ def _logical_payload_witnesses(
     if not payloads:
         return ()
     try:
+        object_angles = dict(planning.object_angular_tolerances)
         groups = (
             (planning.scene_catalog.links, "link_id"),
             (planning.scene_catalog.entities, "entity_id"),
@@ -1804,7 +1806,8 @@ def _logical_payload_witnesses(
         relative = Pose(owner.frame_id, _quaternion_rotate(inverse, delta),
                         _quaternion_multiply(inverse, object_pose.quat_xyzw))
         result[payload.object_entity_id] = _NavigationLogicalWitness(
-            payload.object_entity_id, payload.anchor_link_id, relative
+            payload.object_entity_id, payload.anchor_link_id, relative,
+            object_angles.get(payload.object_entity_id, _LOGICAL_PAYLOAD_ROTATION_TOLERANCE_RAD),
         )
     return tuple(result[key] for key in sorted(result))
 
@@ -1815,16 +1818,17 @@ def _logical_witnesses_equivalent(
     if len(before) != len(after):
         return False
     for old, new in zip(before, after, strict=True):
-        if (old.object_entity_id, old.anchor_link_id, old.anchor_T_object.frame_id) != (
-            new.object_entity_id, new.anchor_link_id, new.anchor_T_object.frame_id
+        if (old.object_entity_id, old.anchor_link_id, old.anchor_T_object.frame_id, old.angular_tolerance_rad) != (
+            new.object_entity_id, new.anchor_link_id, new.anchor_T_object.frame_id, new.angular_tolerance_rad
         ):
             return False
         a, b = old.anchor_T_object, new.anchor_T_object
         translation = math.dist(a.xyz_m, b.xyz_m)
         dot = min(1.0, abs(sum(left * right for left, right in zip(a.quat_xyzw, b.quat_xyzw, strict=True))))
         angle = 2.0 * math.acos(dot)
-        if (translation > _LOGICAL_PAYLOAD_TRANSLATION_TOLERANCE_M
-                or angle > _LOGICAL_PAYLOAD_ROTATION_TOLERANCE_RAD):
+        angular_changed = (a.quat_xyzw != b.quat_xyzw and a.quat_xyzw != tuple(-v for v in b.quat_xyzw)
+                           if old.angular_tolerance_rad == 0.0 else angle > old.angular_tolerance_rad)
+        if (translation > _LOGICAL_PAYLOAD_TRANSLATION_TOLERANCE_M or angular_changed):
             return False
     return True
 
@@ -3144,6 +3148,12 @@ class NavigationWorldBuilder:
                 return _revalidation(NavigationWorldRevalidationDisposition.REJECTED,
                     NavigationWorldRevalidationCode.SOURCE_MISMATCH,
                     "logical payload C0 actual geometry basis differs from its world")
+            if tuple(w.angular_tolerance_rad for w in planned_witnesses) != tuple(
+                w.angular_tolerance_rad for w in fresh_witnesses
+            ):
+                return _revalidation(NavigationWorldRevalidationDisposition.REJECTED,
+                    NavigationWorldRevalidationCode.SOURCE_MISMATCH,
+                    "logical payload capture angular policy changed after planning")
             if not _logical_witnesses_equivalent(planned_witnesses, fresh_witnesses):
                 return _revalidation(NavigationWorldRevalidationDisposition.REJECTED,
                     NavigationWorldRevalidationCode.ROBOT_GEOMETRY_CHANGED,

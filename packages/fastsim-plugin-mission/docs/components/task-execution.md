@@ -162,3 +162,10 @@ python -m build
 
 The pytest environment variable isolates this repository from an unrelated
 globally installed ROS pytest plugin in the development host.
+
+For logical payload continuity, arm planning and navigation consume the object's
+explicit angular policy from FastSim's immutable
+`PlanningCaptureView.object_angular_tolerances`. Unconfigured payloads keep
+0.001 rad, and translation always retains the 1-mm Euclidean handoff bound.
+A 0.5-degree object policy is `angular_rad: 0.008726646259971648`; this does not
+create a physical attachment or certify grip/contact success.

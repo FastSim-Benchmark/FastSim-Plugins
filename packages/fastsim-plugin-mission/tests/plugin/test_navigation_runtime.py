@@ -248,6 +248,7 @@ def _planning(
     )
     return SimpleNamespace(
         profile="collision-aware" if collision_aware else "static",
+        object_angular_tolerances=(),
         capture_id=capture_id,
         run_id=_RUN_ID,
         plan_digest=_PLAN_DIGEST,

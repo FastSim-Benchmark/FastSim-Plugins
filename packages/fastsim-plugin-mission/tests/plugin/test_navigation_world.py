@@ -346,6 +346,7 @@ def _planning(
     )
     return SimpleNamespace(
         schema_version="fastsim-planning-capture/1",
+        object_angular_tolerances=(),
         profile="collision-aware",
         capture_id="capture-navigation-world",
         run_id=_RUN_ID,
@@ -3326,3 +3327,38 @@ def test_all_5017_relevant_meshes_are_admitted_without_larger_read_batches() -> 
     assert all(resource.closed for _, _, resource in far_meshes)
     assert len(world.provenance.geometry_ids) == 5_018
     assert len(world.provenance.resources) == 5_017
+
+
+def _dense_room_capture(entry_count: int):
+    robot = _inline_entry("geometry.robot", _ROBOT, InlineSphere(0.2), _filter("robot", "world"))
+    entries = [(robot, _pose(0.0, 0.0, 0.35))]
+    for index in range(entry_count - 1):
+        obstacle = _inline_entry(
+            f"geometry.static.{index:05d}", "environment.room", InlineBox((0.05, 0.05, 0.05)),
+            _filter("world", "robot"),
+        )
+        entries.append((obstacle, _pose(1.0, 0.5, 0.35)))
+    planning = _planning(tuple(entries))
+    return planning, tuple(entry.geometry_id for entry, _ in entries)
+
+
+@pytest.mark.parametrize("entry_count", (9003, 19528, 65536))
+def test_dense_room_geometry_budget_retains_every_relevant_obstacle(entry_count: int) -> None:
+    planning, geometry_ids = _dense_room_capture(entry_count)
+    world = asyncio.run(NavigationWorldBuilder().build(
+        _Capture(planning), planning, robot_entity_id=_ROBOT,
+        base_world=WorldSE2(0.0, 0.0, 0.0), goal_world=WorldSE2(2.0, 0.0, 0.0), context_revision=31,
+    ))
+    assert len(world.provenance.geometry_ids) == entry_count
+    assert set(world.provenance.geometry_ids) == set(geometry_ids)
+    assert _cell(world.costmap, 1.0, 0.5) == 254
+
+
+def test_dense_room_geometry_budget_still_rejects_above_fixed_capacity() -> None:
+    planning, _ = _dense_room_capture(65537)
+    with pytest.raises(NavigationWorldError, match="geometry count 65537 exceeds the limit 65536") as failure:
+        asyncio.run(NavigationWorldBuilder().build(
+            _Capture(planning), planning, robot_entity_id=_ROBOT,
+            base_world=WorldSE2(0.0, 0.0, 0.0), goal_world=WorldSE2(2.0, 0.0, 0.0), context_revision=31,
+        ))
+    assert failure.value.code == NavigationWorldErrorCode.COSTMAP_LIMIT

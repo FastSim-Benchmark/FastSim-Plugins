@@ -238,6 +238,7 @@ def _planning(
         geometry_catalog=SimpleNamespace(geometry_revision=5),
         geometry_transforms=SimpleNamespace(transform_revision=6, transforms=()),
         geometry_resources=(),
+        object_angular_tolerances=(),
     )
 
 

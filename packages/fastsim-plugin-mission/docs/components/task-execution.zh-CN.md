@@ -115,3 +115,9 @@ python -m build
 ```
 
 pytest 环境变量用于隔离开发机上与本项目无关的全局 ROS pytest 插件。
+
+机械臂规划和导航的逻辑持物交接从 FastSim 不可变的
+`PlanningCaptureView.object_angular_tolerances` 共用物体显式角度策略。
+未配置物体仍使用 0.001rad，平移始终保留 1mm 欧氏距离门槛。
+0.5° 对应 `angular_rad: 0.008726646259971648`；该策略不创建物理 attachment，
+也不证明夹持或接触成功。

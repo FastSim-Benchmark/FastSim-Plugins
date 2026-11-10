@@ -1,6 +1,7 @@
 """Exercise the installed Mission C0/C1 callers for natural held payloads."""
 
 import asyncio
+import math
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -41,11 +42,13 @@ from tests.plugin.test_navigation_runtime import (
 
 
 @pytest.mark.parametrize("change", (None, "detach", "reattach", "during_geometry", "geometry_rejected",
-                                  "scope", "slip", "admission_retry"))
+                                  "scope", "slip", "admission_retry", "angular_policy"))
 def test_actual_navigation_freezes_c0_and_revalidates_c1_before_control(monkeypatch, tmp_path, change):
     async def scenario():
         def capture(name, tick):
             planning = _planning(name, (0., 0., 0.), collision_aware=True, sim_tick=tick)
+            if change == "angular_policy":
+                planning.object_angular_tolerances = (("objects.cup", math.radians(.5)),)
             planning.scene_catalog.links = (SimpleNamespace(
                 entity_id=_ROBOT_ENTITY_ID, link_id="robot/tool", authored_name="tool",
             ),)
@@ -120,10 +123,13 @@ def test_actual_navigation_freezes_c0_and_revalidates_c1_before_control(monkeypa
                 fresh.result.expected_motion_entities = (_ROBOT_ENTITY_ID,)
             elif change == "slip":
                 fresh.validated_at.scene_state.entity_states[-1].pose = _pose(.402)
+            elif change == "angular_policy":
+                state = fresh.validated_at.scene_state.entity_states[-1]
+                state.pose = replace(state.pose, quat_xyzw=(0., 0., math.sin(.004), math.cos(.004)))
             return fresh
 
         monkeypatch.setattr("tests.plugin.test_navigation_runtime._PublicCaptureLease.revalidate", revalidate)
-        if change in {None, "admission_retry"}:
+        if change in {None, "admission_retry", "angular_policy"}:
             await plugin._submit_profiled_navigation_bounded(target=target, motion=motion, ordinal=1)
             expected = 2 if change == "admission_retry" else 1
             assert len(builder.calls) == 1

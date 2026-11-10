@@ -5697,9 +5697,12 @@ class MissionPlugin:
             if self._logical_payload_bindings(validated, target):
                 raise PluginContractError("Task logical payload selection changed during planning")
             return
+        if any(not hasattr(view, "object_angular_tolerances") for view in (planned, validated)):
+            raise PluginContractError("logical payload handoff requires FastSim capture object angular policies")
         identity_fields = (
             "run_id", "plan_digest", "generation", "session_id", "plugin_instance_id",
             "authorization_digest", "profile",
+            "object_angular_tolerances",
         )
         if any(getattr(planned, name) != getattr(validated, name) for name in identity_fields):
             raise PluginContractError("logical payload handoff crossed its capture authority or epoch")
@@ -5723,9 +5726,18 @@ class MissionPlugin:
                 math.sqrt(sum(value * value for value in delta.quaternion[1:])),
                 abs(delta.quaternion[0]),
             )
+            angular_limit = dict(planned.object_angular_tolerances).get(
+                old.binding.selection.object_entity_id, _LOGICAL_PAYLOAD_ANGULAR_ABS_TOL_RAD,
+            )
+            if angular_limit == 0.0:
+                angular_changed = old.anchor_T_object.quaternion != new.anchor_T_object.quaternion and (
+                    old.anchor_T_object.quaternion != tuple(-value for value in new.anchor_T_object.quaternion)
+                )
+            else:
+                angular_changed = angular > angular_limit
             if (math.dist(old.anchor_T_object.position, new.anchor_T_object.position)
                     > _LOGICAL_PAYLOAD_POSITION_ABS_TOL_M
-                    or angular > _LOGICAL_PAYLOAD_ANGULAR_ABS_TOL_RAD):
+                    or angular_changed):
                 raise PlanningCaptureError(
                     "CAPTURE_STALE", "logical payload slipped relative to its captured robot anchor",
                 )
