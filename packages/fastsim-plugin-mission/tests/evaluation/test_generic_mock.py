@@ -183,8 +183,8 @@ def test_later_grasp_is_independent_of_failed_earlier_attempt():
         closed = 0.1 <= t < 0.4 or 0.7 <= t < 1.0 or t >= 1.3
         x = 0.01 if t >= 1.4 else 0
         poses = (
-            PoseFact("payload", None, "world", (x, 0, 0), (0, 0, 0, 1), (0, 0, 0)),
-            PoseFact("arm", "tool-id", "world", (0, 0, 0), (0, 0, 0, 1), (0, 0, 0)),
+            PoseFact("payload", None, "world", (x, 0, .04 if t >= 1.4 else 0), (0, 0, 0, 1), (0, 0, 0)),
+            PoseFact("arm", "tool-id", "world", (0, 0, .04 if t >= 1.4 else 0), (0, 0, 0, 1), (0, 0, 0)),
         )
         engine.update(
             EvaluationSnapshot(

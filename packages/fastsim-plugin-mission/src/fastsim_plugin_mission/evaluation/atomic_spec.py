@@ -13,7 +13,9 @@ import yaml
 
 from fastsim_plugin_mission.evaluation.action_graph import ActionGraphTracker
 from fastsim_plugin_mission.evaluation.config import EvaluationProgram
-from fastsim_plugin_mission.evaluation.grasp_motion import GraspMotionConfig
+from fastsim_plugin_mission.evaluation.grasp_motion import (
+    GraspMotionConfig, DEFAULT_GRASP_POLICY, DEFAULT_MINIMUM_LIFT_M,
+)
 
 from .time_budget import MAX_SIM_DURATION_S
 
@@ -252,10 +254,13 @@ def parse_document(raw, robot_manifests, *, place_overrides=None):
         matches = [a for a in atoms if a.get('kind') == 'place'
                    and a.get('object_entity_id') == region['object_entity_id']
                    and a.get('goal_reference_entity_id') == region['target_entity_id']
-                   and a.get('goal_reference_link') == region['target_link']]
+                   and (a.get('goal_reference_link') == region['target_link']
+                        or (a.get('goal_reference_link') is None and region.get('bind_source_root') is True
+                            and region.get('root_reference_binding') == 'identity_fixed_root_body/1'))]
         if len(matches) != 1:
             raise ValueError('Container placement must bind one source object/target link')
         matches[0].update(placement_policy=CONTAINER_POLICY, position_only=True,
+                          goal_reference_link=region['target_link'],
                           container_region=copy.deepcopy(region))
     for atom in atoms:
         key = atom.get("id")
@@ -430,9 +435,17 @@ def parse_document(raw, robot_manifests, *, place_overrides=None):
             if set(authored_rule) - set(config_defaults):
                 raise ValueError("Unknown grasp rule field")
             atom["grasp_rule"] = dict(config_defaults, **authored_rule)
-            atom.setdefault("grasp_policy", "relative_stability/2")
-            if atom["grasp_policy"] != "relative_stability/2":
+            atom.setdefault("grasp_policy", DEFAULT_GRASP_POLICY)
+            if atom["grasp_policy"] == "lifted_relative_stability/1":
+                atom["grasp_rule"]["minimum_lift_m"] = authored_rule.get("minimum_lift_m", DEFAULT_MINIMUM_LIFT_M)
+                if not (type(atom["grasp_rule"]["minimum_lift_m"]) in (int, float)
+                        and math.isfinite(atom["grasp_rule"]["minimum_lift_m"])
+                        and atom["grasp_rule"]["minimum_lift_m"] > 0):
+                    raise ValueError("Lift-aware grasp requires positive minimum_lift_m")
+            elif atom["grasp_policy"] != "relative_stability/2":
                 raise ValueError("Unsupported newly compiled grasp policy")
+            elif atom["grasp_rule"]["minimum_lift_m"] != 0:
+                raise ValueError("Lift requirement must use a versioned lift-aware grasp policy")
         if atom["kind"] == "place":
             from .placement_policy import distance_only
 
@@ -460,6 +473,8 @@ def parse_document(raw, robot_manifests, *, place_overrides=None):
         parser=mode,
         source_graph_node_count=nodecount,
         aggregation=dict(score="mean", success="all_atoms_pass"),
+        terminal_policy="physical_completion_before_controller_failure/1",
+        post_failure_observation_s=1.0,
     )
 
 

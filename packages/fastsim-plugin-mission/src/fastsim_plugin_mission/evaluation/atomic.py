@@ -193,8 +193,12 @@ class AtomicEvaluator:
                     # rule. Missing values must retain the former defaults.
                     rule.setdefault("position_tolerance_m", .010)
                     rule.setdefault("rotation_tolerance_rad", math.radians(5))
-                elif atom["grasp_policy"] != "relative_stability/2":
+                elif atom["grasp_policy"] not in ("relative_stability/2", "lifted_relative_stability/1"):
                     raise ValueError("Unsupported grasp policy: " + key)
+                if atom.get("grasp_policy") == "lifted_relative_stability/1" and rule.get("minimum_lift_m", 0) <= 0:
+                    raise ValueError("Lift-aware grasp requires positive minimum_lift_m: " + key)
+                if atom.get("grasp_policy") != "lifted_relative_stability/1" and rule.get("minimum_lift_m", 0) != 0:
+                    raise ValueError("Lift requirement needs versioned lift-aware grasp policy: " + key)
                 state["detector"] = GraspMotionDetector(
                     GraspMotionConfig(
                         atom["object_entity_id"], atom["robot_entity_id"], links[0].link_id, **rule
@@ -611,6 +615,11 @@ class AtomicEvaluator:
         if binding["status"] != "bound":
             return
         grasp = self.states[binding["grasp_atomic_id"]]
+        # Reaching a placement target by sliding cannot substitute for measured
+        # sustained lift under the new grasp standard. Frozen policies retain
+        # their former alternative placement proof.
+        if grasp["atom"].get("grasp_policy") == "lifted_relative_stability/1":
+            return
         if grasp["completion"] is not None:
             return
         position = state["completion"]["metrics"]["position"]
@@ -707,7 +716,8 @@ class AtomicEvaluator:
                               independent_grasp_evidence_errors=state["independent_grasp_evidence_errors"])
                 passed, score, status, reason = True, 100.0, "completed", None
             else:
-                detail["success_basis"] = "independent_relative_pose_stability"
+                detail["success_basis"] = ("sustained_world_z_lift_and_relative_pose_stability"
+                    if detector.config.minimum_lift_m > 0 else "independent_relative_pose_stability")
             if atom.get('grasp_retry_policy'):
                 detail.update(grasp_retry_policy=atom['grasp_retry_policy'],
                               observed_grasp_attempt=state.get('observed_grasp_attempt'),
@@ -873,6 +883,10 @@ class AtomicEvaluator:
             and result.get("status") == "failed"
             and result.get("controller_failure", {}).get("kind") in {"ik_rejection", "controller_failure"}
         )
+        completed_before_controller_failure = bool(
+            controller_failed and completed_within_deadline
+            and self.spec.get("terminal_policy") == "physical_completion_before_controller_failure/1"
+        )
         operator_failed = bool(
             final and result.get("status") == "task_failed"
             and result.get("task_failure", {}).get("kind") == "operator_confirmed_physical_failure"
@@ -934,7 +948,7 @@ class AtomicEvaluator:
             None
             if self.current_state_scoring and (not final or not valid)
             else False
-            if controller_failed or time_limit_exceeded or operator_failed
+            if (controller_failed and not completed_before_controller_failure) or time_limit_exceeded or operator_failed
             else physical_completion(self.spec, actions)
             if final and valid
             else None
@@ -993,11 +1007,14 @@ class AtomicEvaluator:
             validity="valid" if valid else "invalid",
             window_complete=bool(normal and not window_errors),
             controller_failure=controller_failed,
+            terminal_policy=self.spec.get("terminal_policy", "controller_failure_is_failure/1"),
+            completed_before_controller_failure=bool(completed_before_controller_failure and valid),
             controller_failure_detail=result.get("controller_failure") if final else None,
             time_limit_exceeded=time_limit_exceeded,
             max_sim_duration_s=MAX_SIM_DURATION_S,
             evaluation_deadline_s=evaluation_deadline_s(self.spec),
-            terminal_failure_settled=bool((controller_failed or time_limit_exceeded or operator_failed) and valid),
+            terminal_failure_settled=bool((controller_failed or time_limit_exceeded or operator_failed)
+                                        and valid and not completed_before_controller_failure),
             operator_confirmed_failure=operator_failed,
             task_failure_detail=result.get("task_failure") if final else None,
             physical_prefix_complete=bool(usable),
@@ -1008,4 +1025,6 @@ class AtomicEvaluator:
             coverage=dict(scored=len(known), eligible=n),
             runtime_status=result.get("status") if final else "observing",
             provenance=self.spec["provenance"],
+            grasp_standards=sorted({a.get("grasp_policy", "relative_stability/1")
+                                    for a in self.spec["atoms"] if a["kind"] == "grasp"}),
         )

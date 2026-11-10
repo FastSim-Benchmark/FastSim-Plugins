@@ -150,13 +150,13 @@ def test_authored_closing_direction_does_not_consume_attempt_when_initially_more
                                   (sign*.012,.02), (sign*.012,.03), (sign*.012,.04), (sign*.012,.05)]):
         snap = EvaluationSnapshot(EvidenceStamp('test',1,i,i/10,i+1,1,1,'a'*64,1,i),
             ('objects.parcel','robots.unit'),(('tcp','robots.unit'),),
-            (PoseFact('objects.parcel',None,'world',(x,0,0),(0,0,0,1),(0,0,0)),
-             PoseFact('robots.unit','tcp','world',(x,0,.1),(0,0,0,1),(0,0,0))),
+            (PoseFact('objects.parcel',None,'world',(x,0,.04 if i>=3 else 0),(0,0,0,1),(0,0,0)),
+             PoseFact('robots.unit','tcp','world',(x,0,.14 if i>=3 else .1),(0,0,0,1),(0,0,0))),
             (JointFact('robots.unit','jaw',joint,'m'),),())
         engine.update(snap)
         if i < 2:
             assert next(iter(engine.gripper_attempts.values()))['ordinal'] == 0
     result = engine.report()['actions'][atom['id']]
     assert result['success'] is True
-    assert result['success_basis'] == 'independent_relative_pose_stability'
+    assert result['success_basis'] == 'sustained_world_z_lift_and_relative_pose_stability'
     assert next(iter(engine.gripper_attempts.values()))['ordinal'] == 1

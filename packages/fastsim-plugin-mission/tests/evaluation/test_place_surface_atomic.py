@@ -13,7 +13,7 @@ from fastsim_plugin_mission.evaluation.place_surface import PlaceSurfaceEvidence
 from fastsim_plugin_mission.evaluation.snapshot_log import decode_snapshot, encode_snapshot
 
 
-def engine(*, binding=True, pose_policy=False, grasp=False):
+def engine(*, binding=True, pose_policy=False, grasp=False, grasp_policy=None):
     place = dict(id="put", kind="place", object_entity_id="item", robot_entity_id="robot",
                  gripper_owner_link="tcp", goal_xyz_m=[0, 0, 0], goal_quat_xyzw=[0, 0, 0, 1])
     if binding:
@@ -25,6 +25,8 @@ def engine(*, binding=True, pose_policy=False, grasp=False):
     if grasp:
         atoms.insert(0, dict(id="pick", kind="grasp", object_entity_id="item", robot_entity_id="robot",
                              gripper_owner_link="tcp"))
+    if grasp and grasp_policy:
+        atoms[0]["grasp_policy"] = grasp_policy
     spec = compile_spec(dict(evaluation=dict(atomic_tasks=atoms)), sample_id="surface-gate", duration_s=.3)
     catalog = SimpleNamespace(links=[SimpleNamespace(entity_id="robot", authored_name="tcp", link_id="tcp-id")],
                               articulations=())
@@ -168,7 +170,7 @@ def test_close_position_without_surface_gate_cannot_confirm_independent_grasp(pr
 
 
 def test_only_verified_surface_and_distance_can_confirm_source_bound_grasp():
-    evaluator = engine(grasp=True)
+    evaluator = engine(grasp=True, grasp_policy="relative_stability/2")
     evaluator.update(snapshot(proof=False))
     evaluator.update(snapshot(.1))
     assert evaluator.states["put"]["completion"] is not None
@@ -231,3 +233,10 @@ def test_unavailable_surface_keeps_missing_support_identity_as_diagnostics():
     value = replace(point, entities=("item", "robot"), link_owners=(("tcp-id", "robot"),))
     assert value.surface_evidence[0].support_entity_id == "support"
     assert decode_snapshot(encode_snapshot(value)) == value
+
+
+def test_new_lift_policy_cannot_be_confirmed_by_surface_placement_alone():
+    evaluator = engine(grasp=True)
+    evaluator.update(snapshot(.1))
+    assert evaluator.states["put"]["completion"] is not None
+    assert evaluator.states["pick"]["completion"] is None

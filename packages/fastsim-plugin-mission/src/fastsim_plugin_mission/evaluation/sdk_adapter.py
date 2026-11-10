@@ -15,7 +15,7 @@ from fastsim_model_transport_spi import InferenceRequest, InferenceResponse
 from .._contract import PLUGIN_VERSION
 
 ADAPTER_ID = "model-adapter://fastsim/configured-sdk"
-ADAPTER_VERSION = "0.1.18"
+ADAPTER_VERSION = "0.1.19"
 CODEC = "fastsim-model-msgpack/1"
 _TARGET_FIELDS = frozenset(("binding_role", "resource_group", "controller_id", "command_space_id", "space"))
 _TARGET_SCHEMA = {

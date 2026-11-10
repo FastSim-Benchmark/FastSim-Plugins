@@ -67,6 +67,14 @@ def compile_regions(raw,regions,*,source,project):
         definition,stage,target_provenance=component(region['target_entity_id'])
         candidates=[p for p in stage.Traverse(Usd.TraverseInstanceProxies()) if p.GetName()==region['target_link']]
         if len(candidates)!=1:raise ValueError('Container target link must resolve uniquely')
+        if region.get('bind_source_root'):
+            from pxr import UsdPhysics
+            transform=np.asarray(UsdGeom.XformCache().GetLocalToWorldTransform(candidates[0]))
+            incoming=[p for p in stage.Traverse(Usd.TraverseInstanceProxies())
+                      if p.IsA(UsdPhysics.Joint) and candidates[0].GetPath() in UsdPhysics.Joint(p).GetBody1Rel().GetTargets()]
+            if not np.allclose(transform,np.eye(4),atol=1e-9) or any(not p.IsA(UsdPhysics.FixedJoint) or UsdPhysics.Joint(p).GetBody0Rel().GetTargets() for p in incoming):
+                raise ValueError('Source-root region requires an identity body fixed to the source root')
+            region['root_reference_binding']='identity_fixed_root_body/1'
         if definition.get('scale',[1,1,1])!=[1,1,1]:raise ValueError('Scaled container link requires an explicit scaled region compiler')
         bounds=UsdGeom.BBoxCache(Usd.TimeCode.Default(),[UsdGeom.Tokens.default_,UsdGeom.Tokens.render,UsdGeom.Tokens.proxy]).ComputeLocalBound(candidates[0]).ComputeAlignedRange()
         lo,hi=np.asarray(bounds.GetMin()),np.asarray(bounds.GetMax())

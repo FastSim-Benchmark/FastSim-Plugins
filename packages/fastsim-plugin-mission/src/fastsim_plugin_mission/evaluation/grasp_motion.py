@@ -2,7 +2,9 @@
 
 Grasp succeeds only after the object moves from its initial root position,
 waits through the configured transition, and maintains a stable gripper-relative
-pose for the required interval. Linear velocity is not a trigger or criterion.
+pose for the required interval. Lift-aware specifications additionally require
+continuous world-Z elevation above the initial observed object root height.
+Linear velocity is not a trigger or criterion.
 """
 
 from __future__ import annotations
@@ -15,6 +17,8 @@ from .models import EvaluationSnapshot, PoseFact
 
 DEFAULT_GRASP_POSITION_TOLERANCE_M = 0.050
 DEFAULT_GRASP_ROTATION_TOLERANCE_RAD = math.radians(30.0)
+DEFAULT_GRASP_POLICY = "lifted_relative_stability/1"
+DEFAULT_MINIMUM_LIFT_M = 0.03
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,6 +32,9 @@ class GraspMotionConfig:
     position_tolerance_m: float = DEFAULT_GRASP_POSITION_TOLERANCE_M
     rotation_tolerance_rad: float = DEFAULT_GRASP_ROTATION_TOLERANCE_RAD
     max_gap_s: float = 0.25
+    # Zero preserves frozen relative_stability/2 results. New lift-aware
+    # specifications set a positive world-Z clearance at compilation.
+    minimum_lift_m: float = 0.0
 
     def __post_init__(self) -> None:
         for name in ("object_entity_id", "gripper_entity_id", "gripper_link_id"):
@@ -35,7 +42,7 @@ class GraspMotionConfig:
                 raise ValueError(f"{name} must be a nonempty string")
         for name in (
             "motion_position_threshold_m", "tau_s", "stability_duration_s",
-            "position_tolerance_m", "rotation_tolerance_rad", "max_gap_s",
+            "position_tolerance_m", "rotation_tolerance_rad", "max_gap_s", "minimum_lift_m",
         ):
             value = getattr(self, name)
             if type(value) not in (float, int) or not math.isfinite(value) or value < 0:
@@ -128,6 +135,18 @@ class GraspMotionDetector:
         if self.initial_object_position is None:
             self.initial_object_position = obj.xyz_m
         displacement = math.dist(obj.xyz_m, self.initial_object_position)
+        lift = obj.xyz_m[2] - self.initial_object_position[2]
+        if self.config.minimum_lift_m > 0 and lift < self.config.minimum_lift_m:
+            # A push followed by a stationary object and hand is not a lift.
+            # Nor can a brief bounce accumulate time toward a stable grasp.
+            self.state = "waiting_for_lift"
+            self.motion_time = self.t0 = self.reference = None
+            self.max_position_error_m = self.max_rotation_error_rad = 0.0
+            return self._result(displacement_m=displacement, lift_m=lift,
+                                minimum_lift_m=self.config.minimum_lift_m,
+                                reason="sustained_lift_not_observed")
+        if self.state == "waiting_for_lift":
+            self.state = "waiting_for_motion"
         if self.state == "waiting_for_motion" and displacement >= self.config.motion_position_threshold_m:
             self.state = "grace"
             self.motion_time = now
@@ -164,4 +183,6 @@ class GraspMotionDetector:
             max_relative_position_error_m=self.max_position_error_m,
             max_relative_rotation_error_rad=self.max_rotation_error_rad,
             verify_elapsed_s=elapsed,
+            **({"lift_m": lift, "minimum_lift_m": self.config.minimum_lift_m}
+               if self.config.minimum_lift_m > 0 else {}),
         )

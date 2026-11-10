@@ -132,8 +132,8 @@ def _grasp_snapshot(time_s, drift_m=0, degrees=0):
     tick = round(time_s*60)
     moved = .01 if time_s else 0
     stamp = EvidenceStamp("unchanged-grasp-rule", 1, tick, time_s, tick+1, 1, 1, "b"*64, 1, 0)
-    poses = (PoseFact("objects.item", None, "world", (moved+drift_m, 0, 0), _quaternion(degrees), (0, 0, 0)),
-             PoseFact("robots.arm", "tcp-link", "world", (moved, 0, .1), (0, 0, 0, 1), (0, 0, 0)))
+    poses = (PoseFact("objects.item", None, "world", (moved+drift_m, 0, .04 if time_s else 0), _quaternion(degrees), (0, 0, 0)),
+             PoseFact("robots.arm", "tcp-link", "world", (moved, 0, .14 if time_s else .1), (0, 0, 0, 1), (0, 0, 0)))
     return EvaluationSnapshot(stamp, ("objects.item", "robots.arm"), (("tcp-link", "robots.arm"),), poses, (), ())
 
 

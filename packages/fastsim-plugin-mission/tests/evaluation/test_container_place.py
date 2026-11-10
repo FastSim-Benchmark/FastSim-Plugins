@@ -12,13 +12,14 @@ def region():
     return dict(object_entity_id='box',target_entity_id='table',target_link='shelf',min_xyz_m=[-.2,-.2,-.2],max_xyz_m=[.2,.2,.2],minimum_inside_fraction=.8,object_points_m=[[-.02,-.02,0],[.02,-.02,0],[-.02,.02,0],[.02,.02,0]],provenance=dict(source='unit_collision_geometry'))
 
 
-def engine(with_grasp=False, retry=False, fraction=.8, points=None, projection=False):
+def engine(with_grasp=False, retry=False, fraction=.8, points=None, projection=False, grasp_policy=None):
     atom=dict(id='put',kind='place',object_entity_id='box',robot_entity_id='robot',goal_reference_entity_id='table',goal_reference_link='shelf',goal_xyz_m=[1,0,0],goal_quat_xyzw=[0,0,0,1],gripper_owner_link='tcp',release_joint='jaw',release_position_m=0.,gripper_attempt=dict(joint='jaw',ordinal=1,open_position_m=0.,close_position_m=-.01999,tolerance_m=.005),completion_rule=default_rule(),placement_policy=POLICY,container_region=region())
     atom['container_region']['minimum_inside_fraction']=fraction
     if points is not None:atom['container_region']['object_points_m']=points
     if projection:
         atom['container_region'].update(projection_policy='gravity_xy_and_floor_height/1',below_floor_tolerance_m=.02,max_floor_gap_m=.05,min_xyz_m=[-.2,-.2,-.01],max_xyz_m=[.2,.2,.1])
     grasp=dict(id='grasp',kind='grasp',object_entity_id='box',robot_entity_id='robot',gripper_owner_link='tcp',gripper_attempt=atom['gripper_attempt'])
+    if grasp_policy is not None:grasp['grasp_policy']=grasp_policy
     if retry:grasp['grasp_retry_policy']='until_source_place/1'
     spec=compile_spec(dict(evaluation=dict(atomic_tasks=([grasp,atom] if with_grasp else [atom]))),sample_id='container',duration_s=5)
     catalog=NS(links=(NS(entity_id='robot',link_id='tcp',authored_name='tcp'),NS(entity_id='table',link_id='shelf-id',authored_name='shelf')),articulations=(NS(entity_id='robot',joints=(NS(authored_name='jaw',joint_id='joint',position_unit='m'),)),))
@@ -67,7 +68,7 @@ def test_invalid_container_is_rejected():
 
 
 def test_container_success_confirms_failed_grasp_without_surface_gap():
-    e=engine(with_grasp=True);update(e,0,joint=-.01999)
+    e=engine(with_grasp=True,grasp_policy='relative_stability/2');update(e,0,joint=-.01999)
     for t in [.1,.3,.5,.7,.9]:update(e,t)
     r=e.report()['actions']
     assert r['put']['success'] and r['grasp']['success']
@@ -76,7 +77,7 @@ def test_container_success_confirms_failed_grasp_without_surface_gap():
 
 
 def test_semantic_grasp_can_retry_before_its_source_place():
-    e=engine(with_grasp=True,retry=True);update(e,0,joint=-.01999)
+    e=engine(with_grasp=True,retry=True,grasp_policy='relative_stability/2');update(e,0,joint=-.01999)
     update(e,.1);update(e,.3)
     update(e,.4,joint=-.01999)
     for i in range(5,25):update(e,i/10,x=.01,joint=-.01999)
