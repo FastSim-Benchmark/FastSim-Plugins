@@ -87,6 +87,13 @@ def collision_world_digest(value: CollisionWorld) -> str:
                         *_transform_parts(collision.local_pose),
                     )
                 )
+                if collision.collision_filter is not None:
+                    parts.extend((
+                        "authored-collision-filter-v1",
+                        collision.collision_filter.layer,
+                        str(len(collision.collision_filter.collides_with)),
+                        *collision.collision_filter.collides_with,
+                    ))
     return sha256("\x1f".join(parts).encode("utf-8")).hexdigest()
 
 

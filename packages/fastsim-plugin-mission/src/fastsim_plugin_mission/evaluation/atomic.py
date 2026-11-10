@@ -272,8 +272,14 @@ class AtomicEvaluator:
                 links=catalog.links,
             )
         last_place = {}
+        previous_manipulator_place = {}
         for key, state in self.states.items():
             atom = state["atom"]
+            manipulator = (atom.get('robot_entity_id'), atom.get('gripper_owner_link'))
+            if atom.get('kind') == 'grasp' and atom.get('grasp_retry_policy') == 'until_source_place/1':
+                state['preceding_semantic_place_id'] = previous_manipulator_place.get(manipulator)
+            if atom.get('kind') == 'place':
+                previous_manipulator_place[manipulator] = key
             if distance_only(atom):
                 identity = (atom["object_entity_id"], atom["robot_entity_id"])
                 state["previous_source_place_id"] = last_place.get(identity)
@@ -333,6 +339,23 @@ class AtomicEvaluator:
                         state["errors"].add("gripper_attempt_joint_unavailable")
                     continue
                 expected = atom["gripper_attempt"]["ordinal"]
+                if atom.get('kind') == 'grasp' and atom.get('grasp_retry_policy') == 'until_source_place/1':
+                    previous_place = state.get('preceding_semantic_place_id')
+                    if previous_place and self.states[previous_place]['completion'] is None:
+                        continue
+                    if not watch['closed']:
+                        if state.get('observed_grasp_attempt') is not None:
+                            state['attempt_ended'] = True
+                        continue
+                    if state.get('observed_grasp_attempt') != watch['ordinal'] and state['completion'] is None:
+                        state.setdefault('grasp_retry_history', []).append(dict(
+                            previous_ordinal=state.get('observed_grasp_attempt'),
+                            metrics=deepcopy(state['detector'].last_result), errors=sorted(state['errors'])))
+                        state['detector'] = GraspMotionDetector(state['detector'].config)
+                        state['observed_grasp_attempt'] = watch['ordinal']
+                        state['attempt_ended'] = False
+                        state['errors'].clear()
+                    expected = watch['ordinal']
                 if watch["ordinal"] < expected:
                     continue
                 if watch["ordinal"] > expected or (atom["kind"] == "grasp" and not watch["closed"]):
@@ -471,6 +494,9 @@ class AtomicEvaluator:
                     state["values"], state["settled_goal_evidence"] = measure(
                         atom, state["program"], snapshot, state["values"],
                         state.get("surface_proximity", {}))
+                    if atom.get('placement_policy') == 'container_released_stable/1':
+                        from .container_place import measure as measure_container
+                        state['values'], state['container_evidence'] = measure_container(atom, state, snapshot, state['values'])
                 else:
                     for event in state["tracker"].update(snapshot):
                         self.events.append(dict(event, atomic_task_id=key))
@@ -571,9 +597,16 @@ class AtomicEvaluator:
             state["placement_cycle_eligible"] = True
 
     def _confirm_grasp_from_placement(self, state, now):
-        surface = state["completion"]["metrics"].get("surface_proximity", {})
-        if surface.get("validity") != "valid" or surface.get("passed") is not True:
-            return
+        metrics = state['completion']['metrics']
+        if state['atom'].get('placement_policy') == 'container_released_stable/1':
+            container, release = metrics.get('container_containment', {}), metrics.get('release_stability', {})
+            if (container.get('validity') != 'valid' or container.get('passed') is not True
+                    or release.get('validity') != 'valid' or release.get('passed') is not True):
+                return
+        else:
+            surface = metrics.get("surface_proximity", {})
+            if surface.get("validity") != "valid" or surface.get("passed") is not True:
+                return
         binding = state["atom"]["placement_grasp_binding"]
         if binding["status"] != "bound":
             return
@@ -675,6 +708,10 @@ class AtomicEvaluator:
                 passed, score, status, reason = True, 100.0, "completed", None
             else:
                 detail["success_basis"] = "independent_relative_pose_stability"
+            if atom.get('grasp_retry_policy'):
+                detail.update(grasp_retry_policy=atom['grasp_retry_policy'],
+                              observed_grasp_attempt=state.get('observed_grasp_attempt'),
+                              grasp_retry_history=deepcopy(state.get('grasp_retry_history', [])))
         elif kind == "place":
             surface_required = requires_surface(atom)
             surface = ((state.get("surface_proximity") or self._surface_proximity(state, None))
@@ -721,6 +758,12 @@ class AtomicEvaluator:
             )
             if atom.get("placement_policy") == SETTLED_POSITION_POLICY:
                 detail["settled_goal_evidence"] = deepcopy(state.get("settled_goal_evidence"))
+            if atom.get('placement_policy') == 'container_released_stable/1':
+                metrics['container_containment'] = deepcopy(state.get('container_evidence'))
+                detail.update(place_goal_criteria='main_collision_geometry_inside_source_bound_container',
+                              container_region_provenance=atom['container_region']['provenance'])
+                if not passed and not (state.get('container_evidence') or {}).get('passed'):
+                    reason = (state.get('container_evidence') or {}).get('reason') or 'container_evidence_unavailable'
             if completion is not None:
                 detail.update(completion_rule=deepcopy(atom["completion_rule"]),
                     stable_release_observed=completion.get("passed") is True)

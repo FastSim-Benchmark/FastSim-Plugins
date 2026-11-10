@@ -239,6 +239,24 @@ def parse_document(raw, robot_manifests, *, place_overrides=None):
                 atom.update(copy.deepcopy(place_overrides))
     ids = []
     rules = defaults()
+    retry_policy = evaluation.get('grasp_retry_policy')
+    if retry_policy not in (None, 'until_source_place/1'):
+        raise ValueError('Unsupported semantic grasp retry policy')
+    if retry_policy:
+        for atom in atoms:
+            if atom.get('kind') == 'grasp':
+                atom['grasp_retry_policy'] = retry_policy
+    from .container_place import POLICY as CONTAINER_POLICY, validate as validate_container
+    for region in evaluation.get('container_placements', []):
+        validate_container(region)
+        matches = [a for a in atoms if a.get('kind') == 'place'
+                   and a.get('object_entity_id') == region['object_entity_id']
+                   and a.get('goal_reference_entity_id') == region['target_entity_id']
+                   and a.get('goal_reference_link') == region['target_link']]
+        if len(matches) != 1:
+            raise ValueError('Container placement must bind one source object/target link')
+        matches[0].update(placement_policy=CONTAINER_POLICY, position_only=True,
+                          container_region=copy.deepcopy(region))
     for atom in atoms:
         key = atom.get("id")
         if not isinstance(key, str) or not key or key in ids:
@@ -266,8 +284,12 @@ def parse_document(raw, robot_manifests, *, place_overrides=None):
                 raise ValueError("Placement position_only must be a boolean")
             explicit_policy = "placement_policy" in atom
             atom.setdefault("placement_policy", ROOT_DISTANCE_POLICY if atom["position_only"] else "pose_and_release/1")
-            if atom["placement_policy"] not in {ROOT_DISTANCE_POLICY, SETTLED_POSITION_POLICY, LEGACY_ROOT_DISTANCE_POLICY, POSITION_ONLY_POLICY, "position_only/1", "pose_and_release/1"}:
+            if atom["placement_policy"] not in {ROOT_DISTANCE_POLICY, SETTLED_POSITION_POLICY, LEGACY_ROOT_DISTANCE_POLICY, POSITION_ONLY_POLICY, CONTAINER_POLICY, "position_only/1", "pose_and_release/1"}:
                 raise ValueError("Unsupported placement policy")
+            if atom['placement_policy'] == CONTAINER_POLICY:
+                validate_container(atom.get('container_region'))
+                if not atom['position_only'] or not atom.get('completion_rule'):
+                    raise ValueError('Container placement requires release stability and no orientation gate')
             if atom["placement_policy"] in {ROOT_DISTANCE_POLICY, SETTLED_POSITION_POLICY, POSITION_ONLY_POLICY} and not atom["position_only"]:
                 raise ValueError("Root-distance placement cannot require orientation")
             surface = atom.get("support_surface")

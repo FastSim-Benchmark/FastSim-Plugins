@@ -120,13 +120,23 @@ def load_robot_config(config: CuroboConfig) -> dict[str, Any]:
                 kinematics[key] = str((config_dir / value).resolve())
 
     extra_links = kinematics.get("extra_links")
+    capacity_anchors = {
+        value.get("parent_link_name")
+        for name, value in (extra_links.items() if isinstance(extra_links, Mapping) else ())
+        if isinstance(value, Mapping) and (name == "attached_object" or name.startswith("attached_object_"))
+    }
+    if set(config.attached_object_sphere_capacity_overrides) - capacity_anchors:
+        raise ConfigurationError("sphere capacity overrides must name declared payload anchors")
     for slot in extra_links if isinstance(extra_links, Mapping) else ():
         if slot != "attached_object" and not slot.startswith("attached_object_"):
             continue
         allocations = kinematics.setdefault("extra_collision_spheres", {})
         if not isinstance(allocations, MutableMapping):
             raise ConfigurationError("robot_cfg.kinematics.extra_collision_spheres must be a mapping")
-        allocations[slot] = config.attached_object_sphere_budget
+        anchor = extra_links[slot].get("parent_link_name")
+        allocations[slot] = config.attached_object_sphere_capacity_overrides.get(
+            anchor, config.attached_object_sphere_budget,
+        )
         collision_links = kinematics.get("collision_link_names")
         if collision_links is not None:
             if not isinstance(collision_links, list):

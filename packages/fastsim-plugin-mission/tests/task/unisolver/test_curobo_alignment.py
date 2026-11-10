@@ -613,6 +613,27 @@ def test_alignment_catalog_remains_bounded_without_truncation() -> None:
         )
 
 
+@pytest.mark.parametrize("count", [16_384, 24_576, 32_768])
+def test_alignment_sphere_catalog_accepts_native_index_capacity(count: int) -> None:
+    sample = _sample()
+    spheres = tuple(
+        replace(sample.curobo.collision_spheres[0], sphere_id=f"sphere-{index}")
+        for index in range(count)
+    )
+    facts = replace(sample.curobo, collision_spheres=spheres)
+    assert len(facts.collision_spheres) == count
+
+
+def test_alignment_sphere_catalog_rejects_native_index_overflow() -> None:
+    sample = _sample()
+    spheres = tuple(
+        replace(sample.curobo.collision_spheres[0], sphere_id=f"sphere-{index}")
+        for index in range(32_769)
+    )
+    with pytest.raises(TypeError, match="CuRobo spheres must be a bounded tuple"):
+        replace(sample.curobo, collision_spheres=spheres)
+
+
 @pytest.mark.parametrize(
     ("change", "expected"),
     (

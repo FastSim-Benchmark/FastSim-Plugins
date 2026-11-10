@@ -278,7 +278,7 @@ def _limits(
 
 def _curobo_payload_slots(
     kinematics: dict[str, Any], attachments: dict[str, Any], *,
-    links: set[str], below: Callable[[str], bool], budget: object,
+    links: set[str], below: Callable[[str], bool], budget: object, capacities: object = None,
 ) -> tuple[str, ...]:
     """Compile robot-wide payload topology before pruning inactive joint paths."""
     path = "solver.kinematics"
@@ -336,9 +336,17 @@ def _curobo_payload_slots(
         raise ConfigurationError(path, "extra_collision_spheres must name declared payload slots")
     if slots and (type(budget) is not int or budget < 1):
         raise ConfigurationError("solver.config.attached_object_sphere_budget", "expected a positive integer")
+    capacities = _object(
+        {} if capacities is None else capacities, "solver.config.attached_object_sphere_capacity_overrides",
+    )
+    if set(capacities) - set(anchors):
+        raise ConfigurationError(path, "sphere capacity overrides must name declared payload anchors")
+    for capacity in capacities.values():
+        if type(capacity) is not int or type(budget) is not int or not 1 <= capacity <= budget:
+            raise ConfigurationError(path, "payload anchor capacity must be positive and within the sphere budget")
     for name, capacity in allocations.items():
-        if type(capacity) is not int or capacity != budget:
-            raise ConfigurationError(path, f"payload slot {name!r} capacity must equal attached_object_sphere_budget")
+        if type(capacity) is not int or capacity != capacities.get(slots[name]["parent_link_name"], budget):
+            raise ConfigurationError(path, f"payload slot {name!r} capacity must equal its configured anchor capacity")
     if not slots:
         return ()
     spheres = _object(kinematics.get("collision_spheres", {}), f"{path}.collision_spheres")
@@ -357,7 +365,7 @@ def _curobo_payload_slots(
             raise ConfigurationError(path, "payload contact exclusions must name URDF links, not other payload slots")
         ignores[name] = list(dict.fromkeys((*ignored, *contacts.get(anchor, []))))
         spheres[name] = []
-        allocations[name] = budget
+        allocations[name] = capacities.get(anchor, budget)
         if name not in collision_links:
             collision_links.append(name)
     kinematics.update(extra_links=slots, extra_collision_spheres=allocations,
@@ -524,6 +532,7 @@ def compile_solver_assets(value: object) -> CompiledRobotSolver:
         attachment_anchors = _curobo_payload_slots(
             kinematics, _object(solver.get("attachments", {}), "solver.attachments"),
             links=links, below=below, budget=config.get("attached_object_sphere_budget", 16),
+            capacities=config.get("attached_object_sphere_capacity_overrides", {}),
         )
         # cuRobo constructs only the paths needed by tools/collision/mesh links.
         # Locks outside that reduced tree (e.g. wheels represented by chassis

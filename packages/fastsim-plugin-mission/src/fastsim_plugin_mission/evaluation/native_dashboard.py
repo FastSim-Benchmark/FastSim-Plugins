@@ -39,11 +39,11 @@ def status(case_id=None):
    attempts=next((v for v in recovery.values() if isinstance(v,list) and v and isinstance(v[-1],dict) and 'attempt' in v[-1]),[])
   attempt=attempts[-1] if attempts else {}
   elapsed=max(0,now-attempt.get('started_at',recovery.get('updated_at',now)))
-  report['display_message']='机械臂 IK 执行失败，cuRobo 整段恢复规划中；第 '+str(attempt.get('attempt',recovery.get('attempt',0))+1)+' / '+str(recovery.get('retry_limit',10))+' 次，本次已用 '+str(round(elapsed))+' 秒。仿真已退出，画面为失败时保留帧；路径通过后重置并回放恢复。'
+  report['display_message']='机械臂 IK 执行失败，cuRobo 整段恢复规划中；第 '+str(attempt.get('attempt',recovery.get('attempt',0))+1)+' / '+str(recovery.get('retry_limit',3))+' 次，本次已用 '+str(round(elapsed))+' 秒。仿真已退出，画面为失败时保留帧；路径通过后重置并回放恢复。'
   report['recovery_progress']=dict(stage='planning',attempt=attempt.get('attempt'),elapsed_wall_s=elapsed,simulation_advancing=False)
  if recovery.get('status')=='replaying':
-  attempt=recovery.get('attempt',0);age=report['live_progress'].get('score_updated_age_s')
-  report['display_message']='cuRobo恢复第 '+str(attempt)+' / 10 次：正在重新加载仿真并执行恢复路径；画面将在新执行产生相机帧后更新。' if age is None or age>20 else 'cuRobo恢复第 '+str(attempt)+' / 10 次：正在仿真执行恢复路径并检查物理跟踪，尚未结算本条。'
+  attempt=recovery.get('attempt',0);limit=str(recovery.get('retry_limit',3));age=report['live_progress'].get('score_updated_age_s')
+  report['display_message']='cuRobo恢复第 '+str(attempt)+' / '+limit+' 次：正在重新加载仿真并执行恢复路径；画面将在新执行产生相机帧后更新。' if age is None or age>20 else 'cuRobo恢复第 '+str(attempt)+' / '+limit+' 次：正在仿真执行恢复路径并检查物理跟踪，尚未结算本条。'
   report['recovery_progress']=dict(stage='replaying',attempt=attempt,elapsed_wall_s=max(0,now-recovery.get('updated_at',now)),simulation_advancing=age is not None and age<20)
  if state.get('status')=='stopped_for_diagnosis':
   report['runtime_status']='error'

@@ -109,6 +109,15 @@ No detected box contact leaves ordinary checks in place; deep or ambiguous box
 contacts are rejected. CUDA graphs remain enabled and are recaptured when a contact
 request changes the collision program; PRM is not used for contact queries.
 
+`stationary_contact_links` may combine with `allow_boundary_collision: start`
+when the installed cuRobo supports mixed holding and departure contacts. Captured
+holding spheres are excluded from departure capture: they must remain fixed,
+while disjoint departure spheres must separate without deepening contact. The
+combined query retains the eight-support limit, 2 mm initial-overlap admission,
+5 mm departure clearance and checks for all other pairs. `end`, `both` and
+withdrawal combinations remain rejected. This models planning contacts only;
+it neither attaches a hand nor proves a physical grasp.
+
 The payload must already be represented correctly in the collision model. These
 options do not attach an object, disable an entire world obstacle, or establish
 physical grasp stability. See [the example](../../examples/blueprint/minimal-pick-and-place.yaml).

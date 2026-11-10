@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from typing import cast
 
 from fastsim_plugin_mission.evaluation.config import EvaluationProgram, LinearScore, MetricSpec, PassFailScore
@@ -98,6 +99,23 @@ def _raw(spec: MetricSpec, snapshot: EvaluationSnapshot) -> float | bool | Evalu
     pose = _pose(spec, snapshot)
     if isinstance(pose, EvaluationError):
         return pose
+    if spec.parent_entity_id is not None:
+        # Both operands come from the same immutable, fenced scene snapshot.
+        # Reuse the public backend-neutral rigid transform, not simulator state.
+        from fastsim_plugin_mission.task.unisolver import Transform
+
+        if spec.parent_entity_id not in snapshot.entities:
+            return EvaluationError("ENTITY_UNAVAILABLE", "metric parent is absent from the authoritative catalog")
+        parent = _pose(replace(spec, entity_id=spec.parent_entity_id, link_id=spec.parent_link_id), snapshot)
+        if isinstance(parent, EvaluationError):
+            return parent
+        child_q, parent_q = pose.quat_xyzw, parent.quat_xyzw
+        relative = Transform(parent.xyz_m, (parent_q[3], *parent_q[:3])).inverse().compose(
+            Transform(pose.xyz_m, (child_q[3], *child_q[:3]))
+        )
+        w, x, y, z = relative.quaternion
+        pose = replace(pose, frame_id=f"parent:{spec.parent_entity_id}",
+                       xyz_m=relative.position, quat_xyzw=(x, y, z, w))
     if spec.kind == "position_error":
         return math.dist(pose.xyz_m, cast("tuple[float, ...]", spec.target))
     if spec.kind == "position_region":

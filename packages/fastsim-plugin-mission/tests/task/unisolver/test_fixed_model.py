@@ -39,6 +39,47 @@ def pose(x, y):
     return Pose(FrameId.world(), (x, y, 0), (1, 0, 0, 0))
 
 
+@pytest.mark.skipif(not os.environ.get("FASTSIM_TEST_FIXED_MODEL_NATIVE"), reason="requires native cuRobo and CUDA")
+def test_deferred_warmup_keeps_native_bounds_and_first_captured_plan(dual):
+    from fastsim_plugin_mission.task.unisolver.backends.curobo import CuroboBackend, CuroboConfig
+
+    names = ("base", "left", "right")
+    model = {"urdf_path": str(dual), "base_link": "world", "tool_frames": ["left_ee", "right_ee"],
+             "collision_link_names": ["left_ee", "right_ee"],
+             "collision_spheres": {frame: [{"center": [0, 0, 0], "radius": .04}]
+                                   for frame in ("left_ee", "right_ee")},
+             "self_collision_ignore": {}, "self_collision_buffer": {},
+             "cspace": {"joint_names": list(names), "retract_config": [0, 0, 0],
+                        "null_space_weight": [1, 1, 1], "cspace_distance_weight": [1, 1, 1],
+                        "max_acceleration": [1, 1, 1], "max_jerk": [4, 4, 4]}}
+    backend = CuroboBackend.from_model(CuroboConfig(
+        {"robot_cfg": {"kinematics": model}}, publish_model_descriptor=True,
+        joint_velocity_limits=dict.fromkeys(names, .3), max_goalset=1,
+        warmup_on_first_capture=True, attached_object_active_capacity_only=True,
+        use_cuda_graph=False, collision_cache={"obb": 8, "mesh": 8},
+    ))
+    try:
+        backend.prepare()
+        assert backend._motion is None and backend._fixed_limit_names == names
+        with pytest.raises(ValueError, match="exceeds construction"):
+            backend.configure_motion(MotionConfiguration(velocity_limits=dict.fromkeys(names, 1.)))
+        state = JointState("dual", FrameId.world(), names, (.1, 0., 0.))
+        backend.configure_motion(MotionConfiguration(
+            held_positions={"base": .1, "left": 0.}, velocity_limits=dict.fromkeys(names, .1),
+        ))
+        assert backend._motion is None
+        goal = EndEffectorGoal({"right_ee": pose(.13, -1)})
+        result = backend.plan_to_pose(PosePlanRequest(state, (goal,)))
+        assert result.status is PlanStatus.SUCCESS, result
+        assert backend._motion_warmup_completed
+        assert set(backend._motion.joint_names) == {"right"}
+        np.testing.assert_allclose(np.asarray(result.trajectory.position)[:, 0], .1, atol=1e-6)
+        np.testing.assert_allclose(np.asarray(result.trajectory.position)[:, 1], 0., atol=1e-6)
+        assert backend.joint_names == names
+    finally:
+        backend.close()
+
+
 def test_goal_bundle_is_simultaneous_and_outer_sequence_is_alternatives():
     goal = EndEffectorGoal({"left": pose(0, 1), "right": pose(0, -1)})
     state = JointState("robot", FrameId.world(), ("joint",), (0.0,))

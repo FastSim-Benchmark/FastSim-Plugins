@@ -91,11 +91,22 @@ class PoseMotion:
     hold_axis: AxisHold | None = None
     grasp_object: str | None = None
     allow_boundary_collision: str = "none"
+    stationary_contact_links: tuple[str, ...] = field(default=(), kw_only=True)
 
     constraints: MotionConstraints | None = field(default=None, kw_only=True)
     withdrawal: bool = field(default=False, kw_only=True)
 
     def __post_init__(self) -> None:
+        links = self.stationary_contact_links
+        if (not isinstance(links, tuple)
+                or any(not isinstance(link, str) or not link or link != link.strip() for link in links)
+                or len(set(links)) != len(links)):
+            raise ValueError("stationary_contact_links must name distinct exact robot links")
+        if links and (self.solver_profile is None or self.allow_boundary_collision not in {"none", "start"}
+                      or self.withdrawal):
+            raise ValueError(
+                "stationary_contact_links requires a solver profile, none/start boundary policy and no withdrawal"
+            )
         _validate_withdrawal(self.withdrawal, self.solver_profile, self.allow_boundary_collision)
         if self.withdrawal and self.grasp_object is not None:
             raise ValueError("withdrawal cannot disable collision with a grasp object")
