@@ -89,7 +89,8 @@ def test_controller_failure_preserves_earned_position_score_and_completion_time(
     action = result["actions"]["put"]
     assert action["score"] == 80 and action["success"] is True
     assert action["completed_at_sim_time_s"] == 0 and action["completion_locked"]
-    assert result["total_score"] == 80 and result["success"] is False
+    assert result["total_score"] == 80 and result["success"] is True
+    assert result["completed_before_controller_failure"] is True
 
 
 @pytest.mark.asyncio
@@ -162,3 +163,11 @@ def test_position_video_export_omits_unused_surface_metrics(tmp_path, monkeypatc
     assert audit["frames"] == 2 and audit["decoded_without_errors"]
     assert "物体根位置3D误差 7.10 cm / 10 cm；仅位置判定" in captions
     assert not any("表面" in text or "间隙" in text for text in captions)
+
+
+def test_frozen_legacy_terminal_policy_keeps_controller_failure_unsuccessful():
+    evaluator = position_engine()
+    evaluator.spec.pop("terminal_policy", None)
+    evaluator.update(snapshot(0, distance=.07, proof=False))
+    result = evaluator.report(dict(status="failed", sim_duration_s=.1, controller_failure=dict(kind="ik_rejection")))
+    assert result["total_score"] == 80 and result["success"] is False

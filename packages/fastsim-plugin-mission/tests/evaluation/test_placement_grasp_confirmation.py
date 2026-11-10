@@ -12,7 +12,9 @@ from fastsim_plugin_mission.evaluation.models import EvaluationSnapshot, Evidenc
 
 
 def grasp(key="g1", *, obj="item", ordinal=None, robot="robot", ee="tcp"):
-    atom = dict(id=key, kind="grasp", object_entity_id=obj, robot_entity_id=robot, gripper_owner_link=ee)
+    # These fixtures exercise the frozen legacy placement-confirmation policy.
+    atom = dict(id=key, kind="grasp", object_entity_id=obj, robot_entity_id=robot, gripper_owner_link=ee,
+                grasp_policy="relative_stability/2")
     if ordinal:
         atom["gripper_attempt"] = dict(joint="finger", ordinal=ordinal, open_position_m=0, tolerance_m=.005)
     return atom
@@ -33,6 +35,20 @@ def engine(atoms, *, duration=.3):
                               articulations=[SimpleNamespace(entity_id="robot", joints=[SimpleNamespace(
                                   authored_name="finger", joint_id="finger-id", position_unit="m")])])
     return spec, AtomicEvaluator(spec, catalog)
+
+
+def test_lift_standard_cannot_be_bypassed_by_sliding_to_placement_goal():
+    atom = grasp(ordinal=1)
+    atom.pop('grasp_policy')  # Newly compiled tasks use the lift-aware standard.
+    spec, evaluator = engine([atom, place(ordinal=1)])
+    assert spec['atoms'][0]['grasp_policy'] == 'lifted_relative_stability/1'
+    evaluator.update(point(0, 0))
+    evaluator.update(point(.1, 1))
+    evaluator.update(point(.3, 1))
+    actions = evaluator.report(dict(status='simulation_budget_exhausted', sim_duration_s=.3))['actions']
+    assert actions['p1']['success'] is True
+    assert actions['g1']['success'] is False and actions['g1']['score'] == 0
+    assert 'placement_confirmation' not in actions['g1']
 
 
 def point(t, x, *, opening=-.02, missing_tcp=False, other=0, second_place_object="item"):
@@ -218,3 +234,27 @@ def test_canonical_confirmation_roundtrips_through_csv_summary_and_readable_repo
     assert rows["p1"]["placement_policy"] == "root_distance_and_surface_gap/3"
     report = (tmp_path / "report.md").read_text()
     assert "抓取补判依据" in report and "p1" in report and "100.00" in report
+
+
+def test_verified_completion_is_not_overwritten_by_later_ik_failure():
+    spec, evaluator = engine([grasp(), place()])
+    assert spec['terminal_policy'] == 'physical_completion_before_controller_failure/1'
+    evaluator.update(point(0, 0))
+    evaluator.update(point(.1, 1))
+    result = evaluator.report(dict(status='failed', sim_duration_s=.1,
+                                  controller_failure=dict(kind='ik_rejection')))
+    assert result['validity'] == 'valid' and result['total_score'] == 100
+    assert result['success'] is True and result['controller_failure'] is True
+    assert result['completed_before_controller_failure'] is True
+    assert result['terminal_failure_settled'] is False
+
+
+def test_frozen_terminal_policy_still_replays_legacy_failure():
+    spec, evaluator = engine([grasp(), place()])
+    spec.pop('terminal_policy')
+    evaluator.update(point(0, 0))
+    evaluator.update(point(.1, 1))
+    result = evaluator.report(dict(status='failed', sim_duration_s=.1,
+                                  controller_failure=dict(kind='ik_rejection')))
+    assert result['success'] is False and result['total_score'] == 100
+    assert result['completed_before_controller_failure'] is False

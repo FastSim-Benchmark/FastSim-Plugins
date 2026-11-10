@@ -176,6 +176,14 @@ def export(run, scoring, output, *, cameras=None, physics_hz=60, fps=15, capture
                     text += "；杯内粒子 " + ("—" if particle_count is None else str(particle_count))
                     text += "；液量已稳定" if m.get("completion_ready") else "；等待液量停止增长"
                     draw.text((x, y + 31), text, font=small, fill="white")
+                elif a.get("kind") == "insertion":
+                    m = a.get("metrics", {})
+                    depth, radial = m.get("depth_m"), m.get("radial_error_m")
+                    text = "插入深度 " + ("未知" if depth is None else f"{depth * 1000:.2f} mm")
+                    text += "；横向偏差 " + ("未知" if radial is None else f"{radial * 1000:.2f} mm")
+                    text += "；已松爪" if m.get("released") else "；待松爪"
+                    text += f"；稳定 {m.get('stable_s', 0.):.2f} s"
+                    draw.text((x, y + 31), text, font=small, fill="white")
                 elif a.get("kind") == "place":
                     m = a.get("metrics", {})
                     v = m.get("position", {}).get("value")

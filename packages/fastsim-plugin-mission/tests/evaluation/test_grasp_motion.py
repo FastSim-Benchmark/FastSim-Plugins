@@ -69,3 +69,73 @@ def test_default_grasp_rule_checks_both_tolerances_and_full_stability_interval(d
     assert result["state"] == ("passed" if passed else "failed")
     assert result["relative_position_error_m"] == pytest.approx(drift_m)
     assert result["relative_rotation_error_rad"] == pytest.approx(math.radians(degrees), abs=1e-12)
+
+
+def lifted_detector(**overrides):
+    return GraspMotionDetector(GraspMotionConfig(
+        'objects.plate', 'robots.g2', 'right-gripper',
+        tau_s=.2, stability_duration_s=.3, minimum_lift_m=.03, **overrides))
+
+
+def test_lift_policy_rejects_push_then_stationary_hand_and_object():
+    detector = lifted_detector()
+    for tick in range(31):
+        x = .08 if tick else 0
+        result = detector.update(snapshot(tick, (x, 0, 0), (x, 0, .2)))
+        assert not result['passed']
+    assert result['state'] == 'waiting_for_lift'
+    assert result['reason'] == 'sustained_lift_not_observed'
+
+
+def test_lift_policy_does_not_accumulate_brief_bounces():
+    detector = lifted_detector()
+    for tick in range(31):
+        z = .04 if tick % 3 else 0
+        result = detector.update(snapshot(tick, (0, 0, z), (0, 0, z + .2)))
+        assert not result['passed']
+
+
+def test_lift_policy_accepts_sustained_lift_and_stationary_hold():
+    detector = lifted_detector()
+    for tick in range(7):
+        z = .04 if tick else 0
+        result = detector.update(snapshot(tick, (0, 0, z), (0, 0, z + .2)))
+        if tick < 6:
+            assert not result['passed']
+    assert result['passed'] and result['lift_m'] == pytest.approx(.04)
+
+
+def test_lift_policy_can_observe_real_pickup_after_initial_push():
+    detector = lifted_detector()
+    for tick in range(20):
+        z = .04 if tick >= 10 else 0
+        result = detector.update(snapshot(tick, (.08 if tick else 0, 0, z), (.08, 0, z + .2)))
+    assert result['passed']
+
+
+def test_lift_policy_still_rejects_object_slipping_away_from_hand():
+    detector = lifted_detector()
+    for tick in range(7):
+        z = .04 if tick else 0
+        x = .06 if tick >= 4 else 0
+        result = detector.update(snapshot(tick, (x, 0, z), (0, 0, z + .2)))
+    assert not result['passed'] and result['state'] == 'failed'
+
+
+def test_lift_policy_is_explicitly_versioned_and_frozen_policy_unchanged():
+    from fastsim_plugin_mission.evaluation.atomic_spec import compile_spec
+    atom = dict(id='pick', kind='grasp', object_entity_id='objects.plate',
+                robot_entity_id='robots.g2', gripper_owner_link='right-gripper')
+    def compile_atom(**extra):
+        return compile_spec({'evaluation': {'atomic_tasks': [dict(atom, **extra)]}},
+                            sample_id='lift-test', duration_s=60)['atoms'][0]
+    old = compile_atom(grasp_policy='relative_stability/2')
+    assert old['grasp_policy'] == 'relative_stability/2'
+    assert old['grasp_rule']['minimum_lift_m'] == 0
+    new = compile_atom()
+    assert new['grasp_rule']['minimum_lift_m'] == .03
+    for value in [0, -1, float('nan'), True]:
+        with pytest.raises(ValueError):
+            compile_atom(grasp_policy='lifted_relative_stability/1', grasp_rule={'minimum_lift_m': value})
+    with pytest.raises(ValueError):
+        compile_atom(grasp_policy='relative_stability/2', grasp_rule={'minimum_lift_m': .03})
