@@ -1,0 +1,330 @@
+{
+  "scope": "Published non-reactive task representatives on the stock native backend",
+  "baseline_commit": "271374daf428cd92143a88e3cd26a7e8c82f5943",
+  "tested_candidate_commit": "8f40db8f8327be5584c86050b5d6e3c7d6c20f68",
+  "tested_reactive_source_tree_sha": "7c73d4873cebec06c180de45a13b92be0645d309",
+  "runtime": {
+    "include_system_site_packages": false,
+    "CUDA_HOME": "/home/ubuntu/wenshuozhou/.miniconda3/envs/isaac6/lib/python3.12/site-packages/nvidia/cu13",
+    "CUDA_PATH": "/home/ubuntu/wenshuozhou/.miniconda3/envs/isaac6/lib/python3.12/site-packages/nvidia/cu13",
+    "LD_LIBRARY_PATH": "/home/ubuntu/wenshuozhou/.miniconda3/envs/isaac6/lib",
+    "PYTORCH_ALLOC_CONF": "backend:cudaMallocAsync",
+    "OMNI_KIT_ACCEPT_EULA": "YES",
+    "PYTHONPATH": "unset",
+    "core_commit": "4b8fa1d511c5515badc03a4a7d354dac18ec80be",
+    "unirobosim_commit": "b818db826ce3a7d7bbc30d3e10b8ca360498372b",
+    "provider_commit": "c571b2b5b041b99f9e446e600ba5bb84ce37180d",
+    "isaaclab_commit": "2e44ddb2e19536579140496023b5ccb060bc4152",
+    "curobo_commit": "6e7a884e2cdaa2f2d70b67030d1e25a127dc6775",
+    "curobo_wheel_source_files_compared": 749,
+    "curobo_source_mismatches": 0,
+    "mission_baseline_commit": "271374daf428cd92143a88e3cd26a7e8c82f5943",
+    "mission_candidate_commit": "8f40db8f8327be5584c86050b5d6e3c7d6c20f68",
+    "platform_source_patches_added": false
+  },
+  "theory_before_native_execution": {
+    "passed": true,
+    "checked_at_utc": "2026-11-11T16:33:11.556876+00:00",
+    "existing_python_files_byte_identical": 298,
+    "all_four_representative_plans_identical": true
+  },
+  "static_inventory": {
+    "scope": "Additional static inventory of all 1200 root YAMLs in each selected release, not a claim of 4800 physical executions",
+    "families": [
+      {
+        "family": "1a",
+        "configurations": 1200,
+        "plugin_uses": {
+          "plugin://fastsim/mission@0.1.47": 1200,
+          "plugin://fastsim/record@0.3.22": 1200
+        },
+        "plugin_sets": [
+          {
+            "uses": [
+              "plugin://fastsim/mission@0.1.47",
+              "plugin://fastsim/record@0.3.22"
+            ],
+            "count": 1200
+          }
+        ],
+        "reactive_configured_files": []
+      },
+      {
+        "family": "1b",
+        "configurations": 1200,
+        "plugin_uses": {
+          "plugin://fastsim/mission@0.1.47": 1200,
+          "plugin://fastsim/record@0.3.22": 1200
+        },
+        "plugin_sets": [
+          {
+            "uses": [
+              "plugin://fastsim/mission@0.1.47",
+              "plugin://fastsim/record@0.3.22"
+            ],
+            "count": 1200
+          }
+        ],
+        "reactive_configured_files": []
+      },
+      {
+        "family": "1c",
+        "configurations": 1200,
+        "plugin_uses": {
+          "plugin://fastsim/mission@0.1.27": 1200,
+          "plugin://fastsim/record@0.3.22": 1200
+        },
+        "plugin_sets": [
+          {
+            "uses": [
+              "plugin://fastsim/mission@0.1.27",
+              "plugin://fastsim/record@0.3.22"
+            ],
+            "count": 1200
+          }
+        ],
+        "reactive_configured_files": []
+      },
+      {
+        "family": "1d",
+        "configurations": 1200,
+        "plugin_uses": {
+          "plugin://fastsim/mission@0.1.27": 1200,
+          "plugin://fastsim/record@0.3.22": 1200
+        },
+        "plugin_sets": [
+          {
+            "uses": [
+              "plugin://fastsim/mission@0.1.27",
+              "plugin://fastsim/record@0.3.22"
+            ],
+            "count": 1200
+          }
+        ],
+        "reactive_configured_files": []
+      }
+    ],
+    "native_executions_implied": false,
+    "total_configurations": 4800,
+    "passed": true,
+    "seconds": 14.31555316306185
+  },
+  "source_verification": [
+    {
+      "family": "1a",
+      "file": "1a_l07_mug000-green-flower_p02_original_cup-first.yaml",
+      "current_sha256": "09e19ba51f86543398b63fccb23178d66b15c3a0d05f0c915490300e38c6ab65",
+      "recorded_theory_sha256": "09e19ba51f86543398b63fccb23178d66b15c3a0d05f0c915490300e38c6ab65",
+      "matches_theory": true,
+      "published_checksum_entry_matches": true,
+      "checksums_file_sha256": "404b28bba1a81a05feedb9db6a71a14602c934a748cfd0db49001e81749a4867"
+    },
+    {
+      "family": "1b",
+      "file": "1b_l00_p00-c00_original_black.yaml",
+      "current_sha256": "9a8055ed1a0e723361f7aa9f6fece38bd56c1e9f4253d08368cc3e7aeb9e76eb",
+      "recorded_theory_sha256": "9a8055ed1a0e723361f7aa9f6fece38bd56c1e9f4253d08368cc3e7aeb9e76eb",
+      "matches_theory": true,
+      "published_checksum_entry_matches": true,
+      "checksums_file_sha256": "4657ed1d952de03b8101b45475d56164ad219bb8994e944b27f119bb57a8f185"
+    },
+    {
+      "family": "1c",
+      "file": "1c_layout00_beverage000_black_dining-marble.yaml",
+      "current_sha256": "6a2493c5066e3d312a1bfb37e80dabf5398740caef80369d21439830292fa428",
+      "recorded_theory_sha256": "6a2493c5066e3d312a1bfb37e80dabf5398740caef80369d21439830292fa428",
+      "matches_theory": true,
+      "published_checksum_entry_matches": true,
+      "checksums_file_sha256": "4711032fd99d24ddd55d5aea4f44e0a05555a5cfb43daf839570160b663ff1a1"
+    },
+    {
+      "family": "1d",
+      "file": "1d_layout00_beverage000_black_dining-marble.yaml",
+      "current_sha256": "f16d5d4045b5f3157198d525a792c8ebb484f7e3a3f79249e24a81c2000b43db",
+      "recorded_theory_sha256": "f16d5d4045b5f3157198d525a792c8ebb484f7e3a3f79249e24a81c2000b43db",
+      "matches_theory": true,
+      "published_checksum_entry_matches": true,
+      "checksums_file_sha256": "db447fdce2feb0758584228da797d52b3a5965d1803e51f9142944783dbbc2a6"
+    }
+  ],
+  "representatives": [
+    {
+      "family": "1a",
+      "source_yaml": "1a_l07_mug000-green-flower_p02_original_cup-first.yaml",
+      "source_sha256": "09e19ba51f86543398b63fccb23178d66b15c3a0d05f0c915490300e38c6ab65",
+      "source_mission_reference": "plugin://fastsim/mission@0.1.47",
+      "test_mission_reference": "plugin://fastsim/mission@0.1.48",
+      "theory_plan_digest": "a12232e31f4da8deff7915259ada4963124f35fdd684b25f8b6ba42bfdeee0f4",
+      "theory_plans_identical": true,
+      "native_runs": {
+        "baseline": {
+          "state": "running",
+          "passed": false
+        }
+      },
+      "native_plan_comparison": {
+        "passed": true,
+        "same_plan": true,
+        "digest": "8925ca527baddd018b00dd90a9d1608f5561bc35920d91aa30111b672d1d5135",
+        "only_additional_test_overlay": "Record render.state enabled at 30Hz; original task logic, assets, controllers, physics and solver parameters unchanged"
+      }
+    },
+    {
+      "family": "1b",
+      "source_yaml": "1b_l00_p00-c00_original_black.yaml",
+      "source_sha256": "9a8055ed1a0e723361f7aa9f6fece38bd56c1e9f4253d08368cc3e7aeb9e76eb",
+      "source_mission_reference": "plugin://fastsim/mission@0.1.47",
+      "test_mission_reference": "plugin://fastsim/mission@0.1.48",
+      "theory_plan_digest": "6f3aedf5747505ccc58e44a5ef62b7b685f1e33a94949446aa4f4583a2064ff4",
+      "theory_plans_identical": true,
+      "native_runs": {
+        "baseline": {
+          "state": "passed",
+          "passed": true,
+          "run_id": "edd0b0b6aa19450ba7740ced62c1b5d8",
+          "checks": {
+            "native_mission_completed": true,
+            "no_reactive_imports": true,
+            "only_original_plugins_selected": true,
+            "no_reactive_plugin_events": true,
+            "fsr_integrity_full": true,
+            "recording_matches_native_run": true,
+            "physical_robot_motion_recorded": true,
+            "control_results_recorded": true,
+            "no_fluid_emissions": true
+          },
+          "control_result_statuses": {
+            "succeeded": 7
+          },
+          "authored_control_chunks": 7,
+          "recorded_state_frames": 6275,
+          "first_sim_time_s": 0.03333333333333333,
+          "last_sim_time_s": 209.16666666666666,
+          "fsr_sha256": "169857de2897e229fc8036eb2848a0130bedb41f7e2b8069fd90f9d2d021bd9c",
+          "reactive_imports": [],
+          "mission_completion": {
+            "run_id": "edd0b0b6aa19450ba7740ced62c1b5d8",
+            "plan_digest": "f84e3d23e985ef772bf1405f8eed38a362d043799baeab8bc8a4b6d7d514c68b",
+            "instance": "mission",
+            "topic": "mission.completed",
+            "sequence": 147,
+            "published_monotonic_ns": 551947035635552,
+            "payload": {
+              "action_count": 8,
+              "motion_count": 11,
+              "world_capture_count": 7,
+              "geometry_resource_count": 24,
+              "terminal_status": "succeeded"
+            }
+          },
+          "recording_passed": true,
+          "source_fsr": "1b/native-runs/baseline-20261111T163910.395128Z/nonreactive.fsr",
+          "recording_validation_sha256": "b00d4b859db230cfe59d3882c64ac07b103eae45f6bcd547c5a2288e59c582d8",
+          "elapsed_wall_s": 660.2122943401337,
+          "blueprint_execution_sha256": "89377fbb1467b11fc04288e3806df8fb8ec77b492e01b7ddaa96ae8cbf3e0349"
+        },
+        "candidate": {
+          "state": "passed",
+          "passed": true,
+          "run_id": "beaa05e1c50a4f4a925e2794c8e4011b",
+          "checks": {
+            "native_mission_completed": true,
+            "no_reactive_imports": true,
+            "only_original_plugins_selected": true,
+            "no_reactive_plugin_events": true,
+            "fsr_integrity_full": true,
+            "recording_matches_native_run": true,
+            "physical_robot_motion_recorded": true,
+            "control_results_recorded": true,
+            "no_fluid_emissions": true
+          },
+          "control_result_statuses": {
+            "succeeded": 7
+          },
+          "authored_control_chunks": 7,
+          "recorded_state_frames": 6664,
+          "first_sim_time_s": 0.03333333333333333,
+          "last_sim_time_s": 222.13333333333333,
+          "fsr_sha256": "28b77cbcb19cf335778b3a6ba189bfda241289da3a79734c3ec8ca1e04f029d9",
+          "reactive_imports": [],
+          "mission_completion": {
+            "run_id": "beaa05e1c50a4f4a925e2794c8e4011b",
+            "plan_digest": "f84e3d23e985ef772bf1405f8eed38a362d043799baeab8bc8a4b6d7d514c68b",
+            "instance": "mission",
+            "topic": "mission.completed",
+            "sequence": 149,
+            "published_monotonic_ns": 552698295392601,
+            "payload": {
+              "action_count": 8,
+              "motion_count": 11,
+              "world_capture_count": 7,
+              "geometry_resource_count": 24,
+              "terminal_status": "succeeded"
+            }
+          },
+          "recording_passed": true,
+          "source_fsr": "/home/ubuntu/wenshuozhou/output/mission-nonreactive-production-20261112/1b/native-runs/candidate-20261111T165016.855967Z/nonreactive.fsr",
+          "recording_validation_sha256": "4749d37de29ad93be51dd837cb87367938bfc21f5c3e025afa4b61fe1deb10dc",
+          "elapsed_wall_s": 745.7780194282532,
+          "blueprint_execution_sha256": "daeea5425235e342e39029b54852fb336bdf387b3082d8cb116f05377ad9a882"
+        }
+      },
+      "native_plan_comparison": {
+        "passed": true,
+        "same_plan": true,
+        "digest": "f84e3d23e985ef772bf1405f8eed38a362d043799baeab8bc8a4b6d7d514c68b",
+        "only_additional_test_overlay": "Record render.state enabled at 30Hz; original task logic, assets, controllers, physics and solver parameters unchanged"
+      },
+      "pair_passed": true,
+      "pair_checks": {
+        "same_effective_execution_plan": true,
+        "both_full_native_missions_succeeded": true,
+        "same_action_motion_order_identity_and_outcomes": true,
+        "same_control_result_status_counts": true,
+        "no_reactive_imports_in_either": true,
+        "no_fluid_emissions_in_either": true
+      }
+    },
+    {
+      "family": "1c",
+      "source_yaml": "1c_layout00_beverage000_black_dining-marble.yaml",
+      "source_sha256": "6a2493c5066e3d312a1bfb37e80dabf5398740caef80369d21439830292fa428",
+      "source_mission_reference": "plugin://fastsim/mission@0.1.27",
+      "test_mission_reference": "plugin://fastsim/mission@0.1.48",
+      "theory_plan_digest": "bd305b2c79ff69ef25b1b4a4880ee88e86005d562d694a68461e3744ef19cb6c",
+      "theory_plans_identical": true,
+      "native_runs": {},
+      "native_plan_comparison": {
+        "passed": true,
+        "same_plan": true,
+        "digest": "cc6220ba72ae26b004e72ea4902ceabeeeabd7a235980ef7f7ca5b27c49389b7",
+        "only_additional_test_overlay": "Record render.state enabled at 30Hz; original task logic, assets, controllers, physics and solver parameters unchanged"
+      }
+    },
+    {
+      "family": "1d",
+      "source_yaml": "1d_layout00_beverage000_black_dining-marble.yaml",
+      "source_sha256": "f16d5d4045b5f3157198d525a792c8ebb484f7e3a3f79249e24a81c2000b43db",
+      "source_mission_reference": "plugin://fastsim/mission@0.1.27",
+      "test_mission_reference": "plugin://fastsim/mission@0.1.48",
+      "theory_plan_digest": "d49d615dbcee71c68cead896495ff040d1af1e01b0b7ee08df281b0f9e620af7",
+      "theory_plans_identical": true,
+      "native_runs": {},
+      "native_plan_comparison": {
+        "passed": true,
+        "same_plan": true,
+        "digest": "0d915f33ae55e379524f5b8c2037a4a062c2b10a13dfba16c13962cc88b816f6",
+        "only_additional_test_overlay": "Record render.state enabled at 30Hz; original task logic, assets, controllers, physics and solver parameters unchanged"
+      }
+    }
+  ],
+  "boundaries": [
+    "Native headless-physics execution, not a visual-window test and not model-weight inference.",
+    "One representative per family; the 4800 YAML inventory is static, not 4800 native executions.",
+    "Original published YAMLs are untouched. Test copies upgrade the old Mission reference to 0.1.48 equally, resolve packaged planning paths, and enable 30 Hz state recording. Old-version locks must be regenerated.",
+    "Independent GPU planning can change numerical trajectories and elapsed times; pairs compare the authored action/motion order, outcomes and control result status counts.",
+    "Runtime source code for Core, provider, SDK, CuRobo and old Mission is not patched. Environment selection and test observation are external.",
+    "Initial CUDA NVRTC header-discovery failures occurred equally on both environments, before task execution, and are excluded from successful task coverage."
+  ],
+  "review_snapshot_note": "PR submitted at user request before the 1a pair completed. See each run state; unfinished runs are not counted as passed."
+}
