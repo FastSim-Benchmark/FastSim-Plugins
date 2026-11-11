@@ -66,7 +66,7 @@ class FluidEmissionAction:
 def fluid_emission_adapter(document: object, context: Any) -> ActionAdapter:
     config = fields(document, {"kind", "resource_id", "request"}, {"poll_s", "delay_simulation_s"})
     if number(config.get("delay_simulation_s", 0.0), minimum=0.0) != 0:
-        raise ValueError("this official-Core-compatible variant supports immediate emission only")
+        raise ValueError("configure nonzero delay through the reactive host or delayed_adapter")
     resource = text(config["resource_id"])
     poll_s = number(config.get("poll_s", 0.005), minimum=0.0)
     if not 0 < poll_s <= 0.1:

@@ -24,6 +24,7 @@ from .execution import ActionAdapter, ExecutionPolicy, TriggerEvent
 from .fluid_action import emission_template, fluid_emission_adapter
 from .measurements import fields, number, text
 from .runtime import Reaction, ReactiveRuntime, _SnapshotAction
+from .timing import SimulationClock, delayed_adapter
 
 PLUGIN_ID = "plugin://fastsim/reactive-environment"
 ActionBuilder = Callable[[Mapping[str, Any], PluginRuntimeContext], ActionAdapter]
@@ -111,6 +112,7 @@ class ReactiveEnvironmentPlugin:
                 None if "evaluation" not in self.config else EvaluationProgram.from_document(self.config["evaluation"])
             )
             self.specs = []
+            self.delays = {}
             names, legacy_emitters = set(), set()
             for raw in rules:
                 rule = fields(raw, {"name", "condition", "action"}, {"stable_ticks", "execution", "rearm", "guard"})
@@ -126,6 +128,12 @@ class ReactiveEnvironmentPlugin:
                 action = rule["action"]
                 if not isinstance(action, Mapping) or "kind" not in action:
                     raise ValueError("action requires a registered kind")
+                action = dict(action)
+                delay = number(action.pop("delay_simulation_s", 0.0), minimum=0.0)
+                if delay > 3600:
+                    raise ValueError("delay_simulation_s must be in [0, 3600]")
+                self.delays[name] = delay
+                rule["action"] = action
                 kind = text(action["kind"])
                 if kind == "event":
                     fields(action, {"kind", "topic"}, {"payload"})
@@ -135,11 +143,9 @@ class ReactiveEnvironmentPlugin:
                         raise ValueError("event payload must be a mapping")
                     json.dumps(portable(payload), allow_nan=False)
                 elif kind == "fluid_emission":
-                    fields(action, {"kind", "resource_id", "request"}, {"poll_s", "delay_simulation_s"})
+                    fields(action, {"kind", "resource_id", "request"}, {"poll_s"})
                     text(action["resource_id"])
                     emission_template(action["request"])
-                    if number(action.get("delay_simulation_s", 0.0), minimum=0.0) != 0:
-                        raise ValueError("this variant supports immediate emission only")
                     poll = number(action.get("poll_s", 0.005), minimum=0.0)
                     if not 0 < poll <= 0.1:
                         raise ValueError("emission poll_s must be in (0, 0.1]")
@@ -155,6 +161,7 @@ class ReactiveEnvironmentPlugin:
         except (ValueError, TypeError, KeyError) as error:
             raise PluginContractError("Reactive configuration: " + str(error)) from error
         self.context = self.source = self.publisher = self.runtime = None
+        self.clock: SimulationClock | None = None
         self.task: asyncio.Task[None] | None = None
         self.prepared = self.started = self.stopped = False
         self.sequence = 0
@@ -225,6 +232,8 @@ class ReactiveEnvironmentPlugin:
             scene, expected_run_id=context.run_id, max_age_s=self.max_snapshot_age_s
         )
         initial = await self.source.snapshot()
+        if any(self.delays.values()):
+            self.clock = SimulationClock(initial.evidence)
         self.context = context
         program = self._bind_program(catalog)
         reactions = []
@@ -241,7 +250,12 @@ class ReactiveEnvironmentPlugin:
                 Reaction(
                     rule["name"],
                     compile_part("condition"),
-                    self._action(rule["action"], context),
+                    delayed_adapter(
+                        self._action(rule["action"], context),
+                        self.clock,
+                        self.delays[rule["name"]],
+                        notify=self._event,
+                    ),
                     rule.get("stable_ticks", 1),
                     policy,
                     compile_part("rearm"),
@@ -294,7 +308,10 @@ class ReactiveEnvironmentPlugin:
         self.task.add_done_callback(lambda task: None if task.cancelled() else task.exception())
 
     async def _sample(self) -> None:
-        self.runtime.feed(await self.source.snapshot())
+        snapshot = await self.source.snapshot()
+        self.runtime.feed(snapshot)
+        if self.clock is not None:
+            self.clock.observe(snapshot.evidence)
         self.last_read_error = None
 
     async def _loop(self) -> None:
@@ -303,6 +320,8 @@ class ReactiveEnvironmentPlugin:
                 try:
                     await self._sample()
                 except EvaluationReadError as error:
+                    if self.clock is not None:
+                        self.clock.invalidate()
                     self.runtime.invalidate()
                     if error.error.code not in {"EVIDENCE_STALE", "SCENE_QUERY_UNAVAILABLE", "SCENE_FACTS_INVALID"}:
                         raise
@@ -318,13 +337,24 @@ class ReactiveEnvironmentPlugin:
             try:
                 self._event("monitor_failed", "", {"type": type(error).__name__, "message": str(error)[:512]})
             finally:
-                await self.runtime.close()
+                try:
+                    await self.runtime.close()
+                finally:
+                    if self.clock is not None:
+                        self.clock.close()
             raise
 
     async def stop(self, reason: Any) -> None:
         if self.stopped and (self.runtime is None or self.runtime.closed):
             return
         self.stopped = True
+        if self.clock is not None:
+            self.clock.close()
+            if self.runtime is not None:
+                # Fence delayed submissions before awaiting monitor shutdown.
+                for rule, _ in self.specs:
+                    if self.delays[rule["name"]]:
+                        self.runtime.dispatcher.cancel_rule(rule["name"], reason="stopped")
         try:
             if self.task is not None:
                 self.task.cancel()
@@ -334,8 +364,14 @@ class ReactiveEnvironmentPlugin:
                 raise
         finally:
             if self.runtime is not None:
-                await self.runtime.close()
+                try:
+                    await self.runtime.close()
+                finally:
+                    if self.clock is not None:
+                        self.clock.close()
                 self._event("stopped", "", {})
+            elif self.clock is not None:
+                self.clock.close()
 
     async def close(self) -> None:
         await self.stop("closed")

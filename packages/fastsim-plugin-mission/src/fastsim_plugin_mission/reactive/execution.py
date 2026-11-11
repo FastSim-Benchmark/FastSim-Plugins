@@ -338,6 +338,11 @@ class Dispatcher:
     async def close(self) -> None:
         self.closed = True
         if self._close_task is None:
+            # Fence ready tasks before yielding to asynchronous cleanup. Otherwise
+            # a just-released delay could submit an effect after close was called.
+            for _, task in self.active.values():
+                if not task.done() and not task.cancelling():
+                    task.cancel()
             self._close_task = asyncio.create_task(self._close())
         cancelled = False
         while not self._close_task.done():

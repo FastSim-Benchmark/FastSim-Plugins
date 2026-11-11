@@ -159,10 +159,10 @@ def test_unbounded_or_external_activation_fields_are_rejected(changes):
         emission_template(dict(fluid_id="fluids.test", flow_rate_ml_s=5, duration_s=15, **{}) | changes)
 
 
-def test_immediate_variant_rejects_delayed_configuration():
+def test_direct_fluid_adapter_requires_host_timing_for_delayed_configuration():
     from fastsim_plugin_mission.reactive.fluid_action import fluid_emission_adapter
 
-    with pytest.raises(ValueError, match="immediate emission only"):
+    with pytest.raises(ValueError, match="reactive host or delayed_adapter"):
         fluid_emission_adapter(
             dict(
                 kind="fluid_emission",

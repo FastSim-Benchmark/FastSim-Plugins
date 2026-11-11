@@ -357,6 +357,6 @@ components:
     releases:
       0.1.48:
         manifest: reactive-environment.yaml
-        sha256: 5ac9b6c858475a927f05695a0c4e57e19313f52f32104f1152d998fa97928e98
+        sha256: fe7dab661292ecf605d3a197e38046d26491653c723ea096bb3fcc257fb10a5c
     stable: 0.1.48
 schema: fastsim-registry-index/1

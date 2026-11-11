@@ -70,9 +70,19 @@
   },
   "conclusion": "No regression was found for unselected-reactive tasks in the inspected source/package boundaries, compiled plan, lifecycle test or differential suite. Component enumeration intentionally exposes one additional plugin. The native immediate case passed on the documented official stack; this is not a universal guarantee for unknown third-party integrations.",
   "targeted_final_suite": {
-    "passed": 155,
+    "passed": 192,
     "deselected": 1,
     "deselected_reason": "Existing optional configured-SDK adapter test requires fastsim_model; not counted as passed."
   },
-  "tested_runtime_source_tree_sha": "01739a08eec5b131077624da52c2ab25ac21ae89"
+  "tested_runtime_source_tree_sha": "7c73d4873cebec06c180de45a13b92be0645d309",
+  "native_delayed_physical_regression": {
+    "run_id": "53abd1bc7d4040afb98b292dc2caac16",
+    "state": "completed_passed",
+    "last_observed_sim_time_s": 107.83333333333333,
+    "configured_delay_simulation_s": 3.3,
+    "button_to_first_emission_s": 3.3333333333333286,
+    "full_15_seconds_validated": true,
+    "all_27_commands_succeeded": true,
+    "report": "reactive-native-delayed-3p3-20261111.json"
+  }
 }

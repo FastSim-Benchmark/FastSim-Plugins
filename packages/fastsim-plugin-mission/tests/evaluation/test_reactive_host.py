@@ -257,3 +257,110 @@ def test_monitor_fault_is_reported_as_a_failed_task_and_cleanup_is_idempotent(tm
         await plugin.close()
 
     asyncio.run(run())
+
+
+def test_host_delays_generic_action_from_trigger_sample_while_monitor_keeps_running(tmp_path):
+    async def run():
+        r = rule(execution=dict(trigger="rising", busy="reject"))
+        r["action"]["delay_simulation_s"] = 3.3
+        plugin, context, scene, events = setup(tmp_path, [r])
+        await plugin.prepare(context)
+        assert plugin.clock is not None
+        scene.advance(0)
+        await plugin._sample()
+        scene.advance(1)
+        await plugin._sample()
+        trigger_time = scene.dynamic.sim_time_s
+        await asyncio.sleep(0)
+        assert plugin.runtime.dispatcher.active
+        # A second edge during the delay is busy, without any queued event.
+        for value in (0, 1, 0):
+            scene.advance(value)
+            await plugin._sample()
+            await asyncio.sleep(0)
+        assert plugin.runtime.dispatcher.stats["rule"]["rejected"] == 1
+        assert not plugin.runtime.dispatcher.pending
+        scene.advance(0)
+        scene.dynamic = replace(scene.dynamic, sim_tick=199, sim_time_s=trigger_time + 3.3 - 0.001)
+        await plugin._sample()
+        await asyncio.sleep(0)
+        assert not any(topic == "test.logical_action" for topic, _ in events.calls)
+        scene.advance(0)
+        scene.dynamic = replace(scene.dynamic, sim_tick=200, sim_time_s=trigger_time + 3.3)
+        await plugin._sample()
+        await idle(plugin.runtime.dispatcher)
+        assert len([topic for topic, _ in events.calls if topic == "test.logical_action"]) == 1
+        elapsed = [payload for topic, payload in events.calls if topic.endswith("action_delay_elapsed")]
+        assert elapsed[0]["details"]["observed_sim_time_s"] == trigger_time + 3.3
+        assert plugin.runtime.dispatcher.stats["rule"]["completed"] == 1
+        await plugin.close()
+
+    asyncio.run(run())
+
+
+def test_host_passes_only_effect_config_to_custom_builder_and_zero_delay_has_no_clock(tmp_path):
+    async def run():
+        configs = []
+
+        def builder(config, context):
+            configs.append(config)
+            return ActionAdapter(lambda: Work([]))
+
+        r = rule()
+        r["action"] = dict(kind="test_work", delay_simulation_s=0)
+        plugin, context, scene, _ = setup(tmp_path, [r], builders={"test_work": builder})
+        await plugin.prepare(context)
+        assert plugin.clock is None and configs == [dict(kind="test_work")]
+        scene.advance(1)
+        await plugin._sample()
+        await idle(plugin.runtime.dispatcher)
+        await plugin.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("delay", (-1, True, float("nan"), float("inf"), 3601))
+def test_host_invalid_delay_fails_before_prepare(tmp_path, delay):
+    r = rule()
+    r["action"]["delay_simulation_s"] = delay
+    with pytest.raises((PluginContractError, PortableValueError)):
+        setup(tmp_path, [r])
+
+
+def test_host_stop_during_delay_cannot_publish_delayed_effect(tmp_path):
+    async def run():
+        r = rule()
+        r["action"]["delay_simulation_s"] = 3.3
+        plugin, context, scene, events = setup(tmp_path, [r])
+        await plugin.prepare(context)
+        scene.advance(1)
+        await plugin._sample()
+        await asyncio.sleep(0)
+        await plugin.close()
+        assert plugin.clock.failure is not None
+        assert not any(topic == "test.logical_action" for topic, _ in events.calls)
+        assert not plugin.runtime.dispatcher.active
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("monitor", (False, True))
+def test_host_stop_at_deadline_fences_ready_delay_before_effect_submission(tmp_path, monitor):
+    async def run():
+        r = rule()
+        r["action"]["delay_simulation_s"] = 3.3
+        plugin, context, scene, events = setup(tmp_path, [r])
+        await plugin.prepare(context)
+        scene.advance(1)
+        await plugin._sample()
+        await asyncio.sleep(0)  # Invocation is suspended on the clock.
+        scene.advance(0)
+        scene.dynamic = replace(scene.dynamic, sim_tick=199, sim_time_s=1 / 60 + 3.3)
+        await plugin._sample()  # Wake delay without giving it an event-loop turn yet.
+        if monitor:
+            await plugin.start()
+        await plugin.close()
+        assert not any(topic == "test.logical_action" for topic, _ in events.calls)
+        assert not plugin.runtime.dispatcher.active and not plugin.runtime.dispatcher.held
+
+    asyncio.run(run())

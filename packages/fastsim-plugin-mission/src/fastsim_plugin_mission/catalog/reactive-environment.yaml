@@ -63,6 +63,11 @@ config_schema:
             additionalProperties: true
           action:
             type: object
+            properties:
+              delay_simulation_s:
+                type: number
+                minimum: 0
+                maximum: 3600
             additionalProperties: true
           rearm:
             type: object
