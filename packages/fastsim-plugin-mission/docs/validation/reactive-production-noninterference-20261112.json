@@ -158,6 +158,11 @@
       "theory_plans_identical": true,
       "native_runs": {
         "baseline": {
+          "state": "failed",
+          "passed": false,
+          "error": "TimeoutError('full authored task exceeded 1800 wall seconds')"
+        },
+        "candidate": {
           "state": "running",
           "passed": false
         }
@@ -326,5 +331,6 @@
     "Runtime source code for Core, provider, SDK, CuRobo and old Mission is not patched. Environment selection and test observation are external.",
     "Initial CUDA NVRTC header-discovery failures occurred equally on both environments, before task execution, and are excluded from successful task coverage."
   ],
-  "review_snapshot_note": "PR submitted at user request before the 1a pair completed. See each run state; unfinished runs are not counted as passed."
+  "review_snapshot_note": "PR submitted before the 1a pair completed. The first baseline 1a attempt exceeded the external harness 1800-second wall budget, with no reactive imports. Subsequent runs have a 7200-second harness budget. No incomplete attempt is counted as passed.",
+  "snapshot_at_utc": "2026-11-11T17:36:34.450648+00:00"
 }
