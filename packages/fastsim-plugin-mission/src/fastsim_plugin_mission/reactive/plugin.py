@@ -87,7 +87,7 @@ class ReactiveEnvironmentPlugin:
             self.config = fields(
                 binding.config,
                 {"rules", "output_directory"},
-                {"poll_s", "evaluation", "event_limit", "trace_samples", "max_snapshot_age_s"},
+                {"poll_s", "evaluation", "event_limit", "trace_samples", "max_snapshot_age_s", "max_sample_gap_s"},
             )
             self.output = Path(text(self.config["output_directory"])).resolve()
             self.poll_s = number(self.config.get("poll_s", 0.005), minimum=0.0)
@@ -96,6 +96,9 @@ class ReactiveEnvironmentPlugin:
             self.max_snapshot_age_s = number(self.config.get("max_snapshot_age_s", 0.25), minimum=0.0)
             if not 0 < self.max_snapshot_age_s <= 60:
                 raise ValueError("max_snapshot_age_s must be in (0, 60]")
+            self.max_sample_gap_s = number(self.config.get("max_sample_gap_s", 0.25), minimum=0.0)
+            if not 0 < self.max_sample_gap_s <= 60:
+                raise ValueError("max_sample_gap_s must be in (0, 60]")
             if type(self.config.get("trace_samples", False)) is not bool:
                 raise ValueError("trace_samples must be boolean")
             self.event_limit = self.config.get("event_limit", 100000)
@@ -253,6 +256,7 @@ class ReactiveEnvironmentPlugin:
             notify=self._event,
             event_limit=self.event_limit,
             trace_samples=self.config.get("trace_samples", False),
+            max_sample_gap_s=self.max_sample_gap_s,
         )
         self._event("prepared", "", {"rule_count": len(reactions), "robot_control": False})
         self.prepared = True

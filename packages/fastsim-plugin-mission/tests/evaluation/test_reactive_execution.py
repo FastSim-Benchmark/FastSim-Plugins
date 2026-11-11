@@ -118,6 +118,74 @@ def test_gap_or_unknown_does_not_manufacture_release_press():
     asyncio.run(run())
 
 
+def test_sampled_edges_survive_regular_tick_stride_but_not_unknown_or_long_gaps():
+    async def run():
+        log = []
+        runtime = ReactiveRuntime(
+            (
+                Reaction(
+                    "r",
+                    compile_condition(compare()),
+                    adapter(log),
+                    execution=ExecutionPolicy(trigger="rising", max_executions=None),
+                ),
+            ),
+            max_sample_gap_s=0.1,
+        )
+        for tick, value in ((0, 0), (2, 2), (4, 2)):
+            runtime.feed(state(tick, value))
+            await idle(runtime.dispatcher)
+        assert runtime.dispatcher.used["r"] == 1
+        runtime.feed(state(6, 0))
+        runtime.feed(state(8, missing=True))
+        runtime.feed(state(10, 2))  # missing data cannot stand in for a release
+        runtime.feed(state(12, 0))
+        runtime.feed(state(60, 2))  # elapsed simulation time exceeds the budget
+        await idle(runtime.dispatcher)
+        assert runtime.dispatcher.used["r"] == 1
+        runtime.feed(state(62, 0))
+        runtime.feed(state(64, 2))
+        await idle(runtime.dispatcher)
+        assert runtime.dispatcher.used["r"] == 2
+        await runtime.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("hold_condition", (False, True))
+def test_sample_gap_budget_never_manufactures_consecutive_physics_ticks(hold_condition):
+    async def run():
+        log = []
+        condition = dict(kind="hold", condition=compare(), ticks=2) if hold_condition else compare()
+        runtime = ReactiveRuntime(
+            (
+                Reaction(
+                    "r",
+                    compile_condition(condition),
+                    adapter(log),
+                    stable_ticks=1 if hold_condition else 2,
+                ),
+            ),
+            max_sample_gap_s=0.1,
+        )
+        for tick in (0, 2, 4):
+            runtime.feed(state(tick, 2))
+        await idle(runtime.dispatcher)
+        assert not log
+        runtime.feed(state(5, 2))
+        await idle(runtime.dispatcher)
+        assert runtime.dispatcher.used["r"] == 1
+        await runtime.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("gap", (0, -1, 61, True, float("nan"), float("inf")))
+def test_invalid_sample_gap_budget_is_rejected(gap):
+    with pytest.raises(ValueError):
+        ReactiveRuntime((Reaction("r", compile_condition(compare()), adapter([])),), max_sample_gap_s=gap)
+
+
 def test_once_quota_cannot_be_restored_by_condition_reset():
     async def run():
         log = []

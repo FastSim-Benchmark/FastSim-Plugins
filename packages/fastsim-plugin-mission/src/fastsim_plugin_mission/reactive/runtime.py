@@ -10,6 +10,7 @@ from typing import Protocol
 from ..evaluation.models import EvaluationSnapshot, EvidenceStamp
 from .conditions import Condition, Verdict
 from .execution import ActionAdapter, Dispatcher, ExecutionPolicy, TriggerEvent
+from .measurements import number
 
 
 class ReactiveAction(Protocol):
@@ -58,9 +59,10 @@ class Reaction:
 class ReactiveRuntime:
     """feed never waits for an action; one dispatcher owns quotas and resources.
 
-    A rising rule first observes release unless initial=fire is explicit. A gap
-    disarms edges; it cannot manufacture a new press. Condition reset preserves
-    initial baselines and consumed execution quotas.
+    A rising rule first observes release unless initial=fire is explicit. Unknown
+    evidence or a gap outside the sampling budget disarms edges. Strict physical
+    tick continuity remains the default for direct callers. Condition reset
+    preserves initial baselines and consumed execution quotas.
     """
 
     def __init__(
@@ -70,7 +72,13 @@ class ReactiveRuntime:
         notify: Callable[[str, str, dict[str, object]], None] | None = None,
         event_limit: int = 100000,
         trace_samples: bool = False,
+        max_sample_gap_s: float | None = None,
     ) -> None:
+        if max_sample_gap_s is not None:
+            max_sample_gap_s = number(max_sample_gap_s, minimum=0.0)
+            if not 0 < max_sample_gap_s <= 60:
+                raise ValueError("max_sample_gap_s must be in (0, 60]")
+        self.max_sample_gap_s = max_sample_gap_s
         if not reactions or len({r.name for r in reactions}) != len(reactions):
             raise ValueError("reactions must be nonempty and uniquely named")
         owned: set[int] = set()
@@ -178,8 +186,15 @@ class ReactiveRuntime:
                 self._evidence_failure("reaction evidence regressed or conflicted")
             if stamp.sim_tick == old.sim_tick:
                 return
-            if stamp.sim_tick != old.sim_tick + 1:
+            if self.max_sample_gap_s is not None and stamp.sim_time_s - old.sim_time_s > self.max_sample_gap_s:
                 self.invalidate()
+            elif stamp.sim_tick != old.sim_tick + 1:
+                if self.max_sample_gap_s is None:
+                    self.invalidate()
+                else:
+                    # Latest-state readers need not observe every physics tick.
+                    # Preserve sampled edges, but never claim consecutive ticks.
+                    self.counts = dict.fromkeys(self.counts, 0)
         self.previous = stamp
         for rule in self.reactions:
             if rule.name in self.faults:

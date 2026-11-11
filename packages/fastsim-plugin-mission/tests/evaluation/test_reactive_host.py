@@ -69,6 +69,30 @@ def test_host_repeated_edges_need_no_robot_or_fluid_service(tmp_path):
     asyncio.run(run())
 
 
+def test_host_observes_press_edges_when_scene_publications_skip_physics_ticks(tmp_path):
+    async def run():
+        plugin, context, scene, events = setup(tmp_path, [rule(execution=dict(trigger="rising", busy="reject"))])
+        await plugin.prepare(context)
+        # A 30 Hz scene reader over 60 Hz physics must still see release -> press.
+        # Publication sequence advances normally; only physics ticks have a stride.
+        for index, value in enumerate((0, 1, 1, 0, 1), 1):
+            scene.advance(value)
+            scene.dynamic = replace(scene.dynamic, sim_tick=index * 2, sim_time_s=index / 30)
+            await plugin._sample()
+            await idle(plugin.runtime.dispatcher)
+        assert len([topic for topic, _ in events.calls if topic == "test.logical_action"]) == 2
+        assert plugin.runtime.cycles["rule"] == 2
+        await plugin.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("gap", (0, -1, 61, True))
+def test_host_rejects_invalid_sample_gap_budget(tmp_path, gap):
+    with pytest.raises(PluginContractError):
+        setup(tmp_path, [rule()], settings=dict(max_sample_gap_s=gap))
+
+
 def test_custom_adapter_executes_independently_and_cleanup_is_owned(tmp_path):
     async def run():
         log, release = [], asyncio.Event()
@@ -90,6 +114,33 @@ def test_custom_adapter_executes_independently_and_cleanup_is_owned(tmp_path):
         await idle(plugin.runtime.dispatcher)
         await plugin.close()
         assert [kind for kind, _ in log] == ["start", "finish", "close"]
+
+    asyncio.run(run())
+
+
+def test_completed_action_persists_idle_status_after_task_cleanup(tmp_path):
+    async def run():
+        release = asyncio.Event()
+
+        def builder(config, context):
+            return ActionAdapter(lambda: Work([], release=release), ("test:resource",))
+
+        r = rule()
+        r["action"] = dict(kind="test_work")
+        plugin, context, scene, _ = setup(tmp_path, [r], builders={"test_work": builder})
+        await plugin.prepare(context)
+        scene.advance(1)
+        await plugin._sample()
+        await asyncio.sleep(0)
+        release.set()
+        await idle(plugin.runtime.dispatcher)
+        await asyncio.sleep(0)  # Task done callbacks publish the settled state.
+        status = json.loads((tmp_path / "reactive-status.json").read_text())
+        assert status["execution"]["counts"]["rule"]["completed"] == 1
+        assert status["execution"]["active"] == []
+        assert status["execution"]["held_resources"] == {}
+        assert status["last_event"]["kind"] == "action_settled"
+        await plugin.close()
 
     asyncio.run(run())
 

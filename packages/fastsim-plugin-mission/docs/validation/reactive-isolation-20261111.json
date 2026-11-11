@@ -1,7 +1,6 @@
 {
   "scope": "Isolation of opt-in reactive plugin from tasks that do not select it",
   "baseline_commit": "271374daf428cd92143a88e3cd26a7e8c82f5943",
-  "tested_runtime_candidate_commit": "6d9121ac7075d979c566f7ccba996eb1e751fcb9",
   "existing_python_files_byte_identical": 298,
   "existing_package_files_compared": 435,
   "existing_executable_code_bytes_identical": true,
@@ -60,19 +59,20 @@
   },
   "architecture_guard_note": "The existing SDK boundary test already fails on evaluation/place_surface_source.py in the official baseline. The new reactive I/O files are explicitly listed; existing non-reactive violations are not hidden or relaxed.",
   "native_physical_regression": {
-    "run_id": "4f50a592618d44aeaf33f1a50a3b9223",
-    "state": "interrupted_incomplete",
-    "last_observed_sim_time_s": 50.266666666666666,
-    "triggered_sim_time_s": 46.68333333333333,
-    "full_15_seconds_validated": false,
-    "recording_finalized": false,
-    "termination_cause": "not established",
-    "no_replacement_run_started": true
+    "run_id": "e510e4c8c7e54a1dbd510e14854591df",
+    "state": "completed_passed",
+    "last_observed_sim_time_s": 107.86666666666666,
+    "triggered_sim_time_s": 46.7,
+    "full_15_seconds_validated": true,
+    "recording_finalized": true,
+    "all_27_commands_succeeded": true,
+    "report": "reactive-native-immediate-20261111.json"
   },
-  "conclusion": "No regression was found for unselected-reactive tasks in the inspected source/package boundaries, compiled plan, lifecycle test or differential suite. Component enumeration intentionally exposes one additional plugin. This is not a universal guarantee for unknown third-party integrations or a claim that full physical regression passed.",
+  "conclusion": "No regression was found for unselected-reactive tasks in the inspected source/package boundaries, compiled plan, lifecycle test or differential suite. Component enumeration intentionally exposes one additional plugin. The native immediate case passed on the documented official stack; this is not a universal guarantee for unknown third-party integrations.",
   "targeted_final_suite": {
-    "passed": 139,
+    "passed": 155,
     "deselected": 1,
     "deselected_reason": "Existing optional configured-SDK adapter test requires fastsim_model; not counted as passed."
-  }
+  },
+  "tested_runtime_source_tree_sha": "01739a08eec5b131077624da52c2ab25ac21ae89"
 }

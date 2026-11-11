@@ -231,6 +231,9 @@ class Dispatcher:
             self._pump()
         if not task.cancelled():
             task.exception()  # always retrieve exceptions, even before plugin stop
+        # Completion is reported before _run's finally releases ownership. Publish
+        # once more after that cleanup so persisted status cannot remain busy.
+        self._emit("action_settled", request)
 
     async def _run(self, request: _Request) -> None:
         action: Action | None = None

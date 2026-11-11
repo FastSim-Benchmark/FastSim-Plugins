@@ -44,6 +44,8 @@ session:
 ```
 
 按钮示例：相对初始位移达到 0.2 mm 时触发，回落至 0.05 mm 后重新武装；按住不重复；
+最新快照无需覆盖每个物理 tick；相邻有效样本的仿真时间间隔默认不超过 0.25 秒。
+超长采样间隔或缺失测量会重新等待松开，连续 tick 判定仍要求实际相邻的物理 tick。
 出水期间再次按下拒绝且不排队。动作保持忙碌直至原生发射器完成 15 仿真秒、75 ml 的发射。
 不设置规则 guard 或执行 timeout，松开不会取消已经开始的出水。仿真调度端应在动作完成后再结束 Run。
 粒子池是有限资源，重复任务应提供足够预算；提前耗尽明确记为失败。
@@ -53,8 +55,8 @@ session:
 
 ## 已完成验证与边界
 
-基于实际安装的 wheel，137 项触发框架及组件产物测试、65 项官方 Model 接口测试通过；
-Ruff 与依赖一致性检查通过。另有 1 项既有 configured-SDK 适配器测试因未安装可选
+基于实际安装的 wheel，155 项触发框架、隔离性及组件产物测试、65 项官方 Model 接口测试通过；
+新增模块的 Ruff 与依赖一致性检查通过。另有 1 项既有 configured-SDK 适配器测试因未安装可选
 `fastsim_model` SDK 未执行，不计入通过项；触发框架本身不依赖该 SDK。
 
 官方 Core + Model 宿主的模拟后端并行测试通过：设备 action 活跃期间，模型控制继续推进 69 个物理 tick，
@@ -65,8 +67,31 @@ Ruff 与依赖一致性检查通过。另有 1 项既有 configured-SDK 适配�
 独立进程禁止导入 reactive 模块时，普通 Mission 仍完成既有生命周期验证。
 7,996 个原有测试与官方原版的结果相同，零新增失败。两边同样存在既有失败与错误，未将它们计为通过。
 
-官方代码组合上的完整物理回归尚未完成。运行在约 46.683 秒触发，最后观测到 50.267 秒；
-检查时进程已不在且 FSR 未封口，终止原因尚未确认，不能确认完整 15 秒出水或整段物理轨迹通过。
-该回归使用独立的轨迹输入测试驱动，通过官方插件控制 SPI 提交原 FSR 的机器人轨迹；
-驱动不发射流体、不写入按钮状态，也不是生产部署依赖。官方 Application 直控接口的固定 1 秒心跳
-曾在慢渲染时失败，本分支没有修改该接口。未运行真实模型权重，也未物理回归全部 1200 个布局。
+官方代码组合上的[完整立即出水物理回归](validation/reactive-native-immediate-20261111.json)已通过。
+使用官方 `headless-physics` 模式，60 Hz 物理、30 Hz 控制与状态记录；没有可视化窗口。
+27 段原始机器人轨迹全部成功，控制帧逐项一致，记录至 107.867 仿真秒。
+按钮在 46.700 秒触发一次，第一批粒子在 46.733 秒出现；901 个连续发射 tick 跨度为 15.0 秒，
+合计 4800 粒子、75 ml。按钮松开后发射继续，实际粒子位置进入场景；最终任务与资源均空闲。
+
+轨迹测试驱动通过官方插件控制 SPI 提交原 FSR 的机器人轨迹，不发射流体、不写入按钮状态，
+也不是生产部署依赖。真实模型权重推理与其余布局由生产方继续验收。
+
+## 复现实验配置
+
+更换分支提交后，刷新安装后的 Mission 索引并重新生成 Run lock。
+流体资产使用原生产咖啡出水口；本次粒子间距为 0.0025 m，粒子池 40000，
+黏度 5000 Pa·s、表面张力 0.072 N/m。每次完整出水消耗 4800 粒子，可支持 8 次完整发射。
+验证启动器使用官方后端支持的以下流体参数，复现外观与物理效果时一并配置：
+
+```bash
+export UNIROBOSIM_ISAACLAB_FLUID_RENDER_MODE=isosurface
+export UNIROBOSIM_ISAACLAB_FLUID_MAX_VELOCITY=2
+export UNIROBOSIM_ISAACLAB_FLUID_MAX_DEPENETRATION_VELOCITY=1
+export UNIROBOSIM_ISAACLAB_FLUID_DAMPING=10
+export UNIROBOSIM_ISAACLAB_FLUID_COHESION=0
+export UNIROBOSIM_ISAACLAB_FLUID_ADHESION=0
+export UNIROBOSIM_ISAACLAB_FLUID_FRICTION=0.2
+export UNIROBOSIM_ISAACLAB_FLUID_CFL=1
+```
+
+这些是场景与后端配置，不需要修改官方平台代码。

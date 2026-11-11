@@ -85,8 +85,12 @@ sequence 在 A 完成的那个快照激活 B、建立 B 的 activation 基准，
 B 是状态条件时，下一 tick 可以接受它当前满足；B 是 edge 时，必须观测到激活后的新变化。
 A 默认成为历史事实，不自动要求 A 持续成立；需要持续要求时使用 guard。
 
-hold 使用连续、相邻的物理 tick；跳 tick、unknown 或显式 invalidate 都打断连续性。
-stable 的时间窗口允许在 `max_gap_s` 内采样（默认 0.25s），但框架发现跳 tick 时仍会保守重置稳定窗口。
+hold 和规则 stable_ticks 使用连续、相邻的物理 tick；跳 tick、unknown 或显式 invalidate 都打断连续性。
+插件按最新快照采样，默认允许相邻有效样本之间相隔不超过 `max_sample_gap_s: 0.25` 仿真秒。
+例如 60 Hz 物理、30 Hz 状态采样时，仍能识别已观测到的松开→按下；按住不会凭空产生新边沿。
+超过该间隔或读取到 unknown 时重新等待松开，不用缺失数据推断按压。
+stable 的时间窗口还受其自身 `max_gap_s` 限制（默认 0.25s），不要求每个物理 tick 都被读到。
+直接使用 ReactiveRuntime 而未传入 max_sample_gap_s 时，保留跳物理 tick 即失效的严格模式。
 仿真暂停不会增加仿真持续时间。采样是读取最新快照，不保证捕捉两次读取之间的极短脉冲。
 
 ## 规则与重新武装
@@ -160,6 +164,7 @@ resource_id 标识出水口；调用持续占用该资源直到原生发射器�
 默认每 0.005 墙钟秒采样，poll_s 范围 `(0, 0.1]`。短暂旧数据/原子发布竞争不触发工作，保留初始基准。
 `max_snapshot_age_s` 控制允许的墙钟快照年龄，默认 0.25 秒，可配置范围 `(0, 60]`；
 较慢的可视化场景可适当增大，但不会恢复遗漏的物理 tick 或绕过证据顺序检查。
+`max_sample_gap_s` 是相邻样本的仿真时间预算，默认 0.25 秒、范围 `(0, 60]`，与墙钟快照年龄分别检查。
 跨 Run/generation、证据倒退或冲突使执行器关闭并取消工作，不自动清空额度后继续。
 整体新 Run 应创建新实例。普通 unknown 可以等待有效数据恢复；条件超时需显式 reset_rule。
 监测器意外终止会发布 monitor_failed，将所属规则标为故障并关闭执行器，同时向官方插件宿主暴露失败。
@@ -168,6 +173,7 @@ resource_id 标识出水口；调用持续占用该资源直到原生发射器�
 
 `reactive-events.jsonl` 记录条件变化、阶段完成证据、触发、接收/拒绝/合并、执行、取消和失败。
 `reactive-status.json` 包含已使用额度、各类计数、排队/运行任务、资源和故障。
+`action_completed` 记录执行结果，`action_settled` 在任务完成清理后发布，持久化最终的运行与资源状态。
 默认仅记录条件状态变化；trace_samples=true 可记录逐样本结果。
 event_limit 默认 100000，限制去重历史；达到上限后拒绝新事件，避免无限增长。
 每个 Run 必须使用独立 output_directory；stop/close 不向已封闭的事件服务发布。

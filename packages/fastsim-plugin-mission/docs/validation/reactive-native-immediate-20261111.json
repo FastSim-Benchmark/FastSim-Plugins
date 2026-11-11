@@ -1,0 +1,132 @@
+{
+  "run_id": "e510e4c8c7e54a1dbd510e14854591df",
+  "application_state": "stopped",
+  "application_failures": [],
+  "control_results": {
+    "succeeded": 27
+  },
+  "authored_robot_commands": 27,
+  "first_sim_time_s": 0.03333333333333333,
+  "last_sim_time_s": 107.86666666666666,
+  "render_state_frames": 3236,
+  "button_peak_m": 0.0010402307379990816,
+  "first_press_render_sample": [
+    46.7,
+    2802,
+    0.0010153097100555897
+  ],
+  "trigger_count": 1,
+  "completed_count": 1,
+  "failures": [],
+  "fluid_batches": 901,
+  "first_emission_s": 46.733333333333334,
+  "last_emission_s": 61.733333333333334,
+  "emitted_particles": 4800,
+  "source_fluid_records_loaded": false,
+  "method": "Independent test input driver submits 27 original robot joint tracks through official plugin control SPI with configured session budgets; no platform source changes, replayed fluid, forced button state, or live model weights.",
+  "native_particle_position_samples": [
+    {
+      "sim_time_s": 0.03333333333333333,
+      "particle_count": 40000,
+      "particles_above_z0": 0,
+      "positions_sha256": "7d8db87e89833b2d71b18b5e78e5d4a5dad61fc5fb926af6cc5fcf01e95cbd9b"
+    },
+    {
+      "sim_time_s": 50.0,
+      "particle_count": 40000,
+      "particles_above_z0": 1050,
+      "positions_sha256": "b127bd354c3132f9d8c62a71148361bc34b53ab030f80b56bafececd51cf741e"
+    },
+    {
+      "sim_time_s": 60.0,
+      "particle_count": 40000,
+      "particles_above_z0": 4250,
+      "positions_sha256": "a194de88dd8dc5f27fd74e7018f12b5b130ec2a3e2f13c76c85674afa383aa26"
+    },
+    {
+      "sim_time_s": 70.0,
+      "particle_count": 40000,
+      "particles_above_z0": 4800,
+      "positions_sha256": "4d1fd794c4dce1879acc33a6660529690d97a81e71214f5c8f1491d5aaa9ffe1"
+    },
+    {
+      "sim_time_s": 100.0,
+      "particle_count": 40000,
+      "particles_above_z0": 4800,
+      "positions_sha256": "d689af26d13190c9c412878a29f9bbd2e748d44bf3b2993daeabc38909b8e167"
+    }
+  ],
+  "trigger_button_displacement_m": 0.0010153097100555897,
+  "button_release_render_sample": [
+    48.96666666666667,
+    2938,
+    3.887724597007036e-05
+  ],
+  "button_to_first_emission_s": 0.03333333333333144,
+  "emission_tick_range": [
+    2804,
+    3704
+  ],
+  "emission_span_s": 15.0,
+  "checks": {
+    "application_stopped_without_faults": true,
+    "all_27_commands": true,
+    "no_control_failures": true,
+    "timeline_complete": true,
+    "one_physical_button_trigger": true,
+    "one_completed_outflow": true,
+    "no_action_faults": true,
+    "emission_exists": true,
+    "only_reactive_emitters": true,
+    "all_original_physical_track_frames_preserved": true,
+    "initial_particle_pool_below_scene": true,
+    "native_particles_reach_scene_after_press": true,
+    "native_particle_positions_changed": true,
+    "trigger_evidence_satisfies_button_threshold": true,
+    "button_released_after_trigger": true,
+    "emission_continues_after_button_release": true,
+    "every_emission_matches_completed_invocation": true,
+    "immediate_no_configured_delay": true,
+    "completed_by_duration": true,
+    "75_ml_outflow": true,
+    "continuous_emission_ticks": true,
+    "full_15_seconds": true,
+    "4800_particles": true,
+    "one_settled_action_event": true,
+    "no_action_cancellation": true,
+    "final_device_status_idle": true
+  },
+  "passed": true,
+  "fsr_sha256": "e62453db705bd6435ed61e68622e049bf6b6bcdbac3a679f2573967c4784058b",
+  "scope": "Native immediate-emission regression driven only by the original FSR robot joint tracks",
+  "launch_profile": "headless-physics",
+  "physics_hz": 60,
+  "control_hz": 30,
+  "render_state_hz": 30,
+  "runtime_source_tree_sha": "01739a08eec5b131077624da52c2ab25ac21ae89",
+  "tested_mission_wheel_sha256": "8faec352366998f0928f2fd6ef64d2d7004f73bd9d24daad13cc6a9d5d4f2cfb",
+  "official_repositories": {
+    "core": "4b8fa1d511c5515badc03a4a7d354dac18ec80be",
+    "unirobosim": "b818db826ce3a7d7bbc30d3e10b8ca360498372b",
+    "provider": "c571b2b5b041b99f9e446e600ba5bb84ce37180d",
+    "isaaclab": "2e44ddb2e19536579140496023b5ccb060bc4152"
+  },
+  "official_plugins_base": "271374daf428cd92143a88e3cd26a7e8c82f5943",
+  "control_input_sha256": "282792bb10f224078756ea9d448f3dae90e4d95be84fdbb5060bc75dab62dc81",
+  "source_recording_sha256": "2c5f395142e4931225ff087cce86932c0ef19ff3049755e3908f0080bb9d28cb",
+  "model_weights_exercised": false,
+  "device_completion_receipt": {
+    "emitter_id": "reactive-8ecff2c756f92679dea5511121209e39",
+    "fluid_id": "fluids.coffee",
+    "state": "completed",
+    "generation": 1,
+    "started_tick": 2802,
+    "emitted_particles": 4800,
+    "reserved_particles": 4800,
+    "emitted_volume_ml": 75.00000000000001,
+    "flowing": false,
+    "reservoir_id": null,
+    "reservoir_remaining_ml": null,
+    "stop_reason": "duration_reached"
+  }
+}

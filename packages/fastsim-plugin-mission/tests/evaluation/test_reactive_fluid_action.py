@@ -69,8 +69,12 @@ def adapter(service):
     )
 
 
-def test_repeated_press_while_busy_is_rejected_never_replayed_and_release_rearms():
+@pytest.mark.parametrize("tick_stride", (1, 2))
+def test_repeated_press_while_busy_is_rejected_never_replayed_and_release_rearms(tick_stride):
     async def run():
+        def sample(tick, value):
+            return state(tick * tick_stride, value)
+
         service, events = Emitters(), []
         c = compile_condition(dict(kind="hysteresis", enter=compare(1), leave=compare(0.2, operator="lte")))
         runtime = ReactiveRuntime(
@@ -83,16 +87,17 @@ def test_repeated_press_while_busy_is_rejected_never_replayed_and_release_rearms
                 ),
             ),
             notify=lambda *e: events.append(e),
+            max_sample_gap_s=0.1 if tick_stride == 2 else None,
         )
-        runtime.feed(state(0, 0))
-        runtime.feed(state(1, 2))
+        runtime.feed(sample(0, 0))
+        runtime.feed(sample(1, 2))
         await spin_until(lambda: len(service.requests) == 1)
         first = service.requests[0].emitter_id
         assert runtime.dispatcher.active
-        runtime.feed(state(2, 2))  # held, no event
-        runtime.feed(state(3, 0))  # release
+        runtime.feed(sample(2, 2))  # held, no event
+        runtime.feed(sample(3, 0))  # release
         assert service.status(first).state is FluidEmitterState.ACTIVE
-        runtime.feed(state(4, 2))  # second press while active is explicitly busy
+        runtime.feed(sample(4, 2))  # second press while active is explicitly busy
         assert not runtime.dispatcher.pending
         assert any(e[0] == "event_rejected" and e[2]["reason"] == "busy" for e in events)
         assert len(service.requests) == 1
@@ -102,11 +107,11 @@ def test_repeated_press_while_busy_is_rejected_never_replayed_and_release_rearms
         service.complete(first)
         await asyncio.sleep(0.003)
         await idle(runtime.dispatcher)
-        runtime.feed(state(5, 2))  # still held after completion: no deferred start
+        runtime.feed(sample(5, 2))  # still held after completion: no deferred start
         await asyncio.sleep(0)
         assert len(service.requests) == 1
-        runtime.feed(state(6, 0))
-        runtime.feed(state(7, 2))
+        runtime.feed(sample(6, 0))
+        runtime.feed(sample(7, 2))
         await spin_until(lambda: len(service.requests) == 2)
         assert service.requests[1].emitter_id != first
         assert service.requests[1].duration_s == 15.0

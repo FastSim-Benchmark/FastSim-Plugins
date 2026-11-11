@@ -38,6 +38,10 @@ config_schema:
       type: number
       exclusiveMinimum: 0
       maximum: 60
+    max_sample_gap_s:
+      type: number
+      exclusiveMinimum: 0
+      maximum: 60
     evaluation:
       type: object
       additionalProperties: true
