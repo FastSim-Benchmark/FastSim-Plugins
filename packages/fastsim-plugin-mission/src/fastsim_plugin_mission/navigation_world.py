@@ -1062,15 +1062,23 @@ def _mesh_world_vertices(
     cancellation: _WorkCancellation | None = None,
 ) -> tuple[_Point3, ...]:
     vertices: list[_Point3] = []
+    scale_x, scale_y, scale_z = entry.scale_xyz
+    x, y, z, w = pose.quat_xyzw
+    offset_x, offset_y, offset_z = pose.xyz_m
     for index, vertex in enumerate(mesh.vertices):
         if cancellation is not None and index % 4_096 == 0:
             cancellation.check()
-        vertices.append(
-            _transform_point(
-                pose,
-                cast(_Point3, tuple(vertex[axis] * entry.scale_xyz[axis] for axis in range(3))),
-            )
-        )
+        # Preserve _quaternion_rotate/_transform_point's operation order,
+        # including floating-point rounding, without per-vertex generators.
+        px, py, pz = vertex[0] * scale_x, vertex[1] * scale_y, vertex[2] * scale_z
+        tx = 2.0 * (y * pz - z * py)
+        ty = 2.0 * (z * px - x * pz)
+        tz = 2.0 * (x * py - y * px)
+        vertices.append((
+            px + w * tx + (y * tz - z * ty) + offset_x,
+            py + w * ty + (z * tx - x * tz) + offset_y,
+            pz + w * tz + (x * ty - y * tx) + offset_z,
+        ))
     return tuple(vertices)
 
 
@@ -1181,13 +1189,14 @@ def _obstacle_polygons(
     for index, triangle in enumerate(mesh.triangles):
         if cancellation is not None and index % 4_096 == 0:
             cancellation.check()
-        points = tuple(world_vertices[index] for index in triangle)
+        first, second, third = (world_vertices[triangle[0]], world_vertices[triangle[1]],
+                                world_vertices[triangle[2]])
         if not obstacle_envelope.overlaps(
-            min(point[2] for point in points),
-            max(point[2] for point in points),
+            min(first[2], second[2], third[2]),
+            max(first[2], second[2], third[2]),
         ):
             continue
-        yield tuple((point[0], point[1]) for point in points)
+        yield ((first[0], first[1]), (second[0], second[1]), (third[0], third[1]))
 
 
 def _world_to_robot(point: _Point2, base: WorldSE2) -> _Point2:
@@ -1625,10 +1634,17 @@ def _rasterize(
 ) -> None:
     if not polygon:
         return
-    minimum_x = min(point[0] for point in polygon)
-    maximum_x = max(point[0] for point in polygon)
-    minimum_y = min(point[1] for point in polygon)
-    maximum_y = max(point[1] for point in polygon)
+    minimum_x = maximum_x = polygon[0][0]
+    minimum_y = maximum_y = polygon[0][1]
+    for x, y in polygon[1:]:
+        if x < minimum_x:
+            minimum_x = x
+        if x > maximum_x:
+            maximum_x = x
+        if y < minimum_y:
+            minimum_y = y
+        if y > maximum_y:
+            maximum_y = y
     first_column = max(0, math.floor((minimum_x - window.origin_x) / _RESOLUTION_M))
     last_column = min(window.width - 1, math.floor((maximum_x - window.origin_x) / _RESOLUTION_M))
     first_row = max(0, math.floor((minimum_y - window.origin_y) / _RESOLUTION_M))

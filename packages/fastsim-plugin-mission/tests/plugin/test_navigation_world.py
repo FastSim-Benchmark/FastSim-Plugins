@@ -3362,3 +3362,69 @@ def test_dense_room_geometry_budget_still_rejects_above_fixed_capacity() -> None
             base_world=WorldSE2(0.0, 0.0, 0.0), goal_world=WorldSE2(2.0, 0.0, 0.0), context_revision=31,
         ))
     assert failure.value.code == NavigationWorldErrorCode.COSTMAP_LIMIT
+
+
+@pytest.mark.parametrize("scale", ((1.0, 1.0, 1.0), (0.001, 1.7, 6.0)))
+@pytest.mark.parametrize("translation", ((0.0, 0.0, 0.0), (-1234.5, 99.9, 7.25)))
+@pytest.mark.parametrize("quaternion", (
+    (0.0, 0.0, 0.0, 1.0),
+    (0.0, 0.0, math.sin(0.37), math.cos(0.37)),
+    (math.sqrt(0.5), 0.5, 0.5, 0.0),
+))
+def test_mesh_vertex_transform_preserves_canonical_point_bits(scale, translation, quaternion) -> None:
+    entry = replace(
+        _inline_entry("geometry.mesh.transform", "environment.room", InlineSphere(0.1),
+                      _filter("world", "robot")),
+        scale_xyz=scale,
+    )
+    pose = Pose("world", translation, quaternion)
+    points = ((0.0, -0.0, 0.0), (1e-200, -1e-200, 2e-200),
+              (1e100, -1e100, 0.125), (-1.25, 2.75, -3.125), (0.1, 0.2, 0.3))
+    mesh = navigation_world_module._Mesh(points, ())
+    expected = tuple(navigation_world_module._transform_point(pose, (
+        point[0] * scale[0], point[1] * scale[1], point[2] * scale[2],
+    )) for point in points)
+    actual = navigation_world_module._mesh_world_vertices(entry, pose, mesh)
+    assert tuple(struct.pack("!ddd", *point) for point in actual) == tuple(
+        struct.pack("!ddd", *point) for point in expected)
+
+
+@pytest.mark.parametrize("count", (0, 1, 4095, 4096, 4097, 8192, 8193))
+def test_mesh_vertex_transform_retains_cancellation_check_boundaries(count) -> None:
+    class RecordingCancellation(navigation_world_module._WorkCancellation):
+        def __init__(self):
+            super().__init__(Event())
+            self.checks = 0
+
+        def check(self):
+            self.checks += 1
+            super().check()
+
+    entry = _inline_entry("geometry.mesh.cancel", "environment.room", InlineSphere(0.1),
+                          _filter("world", "robot"))
+    mesh = navigation_world_module._Mesh(((1.0, 2.0, 3.0),) * count, ())
+    cancellation = RecordingCancellation()
+    result = navigation_world_module._mesh_world_vertices(entry, _pose(0.0, 0.0, 0.0), mesh, cancellation)
+    assert len(result) == count
+    assert cancellation.checks == (count + 4095) // 4096
+
+
+def test_mesh_vertex_transform_propagates_mid_mesh_cancellation() -> None:
+    class CancellingAfterFirstBlock(navigation_world_module._WorkCancellation):
+        def __init__(self):
+            super().__init__(Event())
+            self.checks = 0
+
+        def check(self):
+            self.checks += 1
+            if self.checks == 2:
+                self.event.set()
+            super().check()
+
+    entry = _inline_entry("geometry.mesh.cancel", "environment.room", InlineSphere(0.1),
+                          _filter("world", "robot"))
+    mesh = navigation_world_module._Mesh(((1.0, 2.0, 3.0),) * 8193, ())
+    cancellation = CancellingAfterFirstBlock()
+    with pytest.raises(navigation_world_module._WorkerCancelled):
+        navigation_world_module._mesh_world_vertices(entry, _pose(0.0, 0.0, 0.0), mesh, cancellation)
+    assert cancellation.checks == 2
