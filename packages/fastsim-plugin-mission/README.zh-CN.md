@@ -1199,21 +1199,25 @@ velocity_smoothing_scale: 1.0
 
 物理实验使用 FastSim `0.1.0a55`、Mission `0.1.47`、WholeBodyQP `0.2.2`、SciPy `1.17.0`、OSQP `1.0.5`。
 本机的 WholeBodyQP 0.2.2 源码有未发布改动：增加 `SolverConfig.velocity_smoothing_scale`、在原平滑代价中使用该倍率，并缓存不变旋转矩阵的有效性校验。
-本兼容版本在两个 Mission 构造入口中，默认倍率1.0使用标准 WholeBodyQP 0.2.2 的原有平滑行为。
-显式配置其他倍率时，插件会传入该参数，需要安装支持它的扩展 QP 版本。原实验还使用了本机缓存优化，运行耗时取决于接收端安装的 QP 构建。
+标准0.2.2构造器没有这个新增参数，所以**只安装本分支插件，未必能在同事环境直接运行**。
+默认倍率1不改变原平滑公式，可采用下面的兼容处理；标准依赖未使用本机缓存优化时，墙钟时间不保证与本机统计相同。
 
-#### 安装与兼容验证
+#### 由接收端 Codex 执行的兼容修改
 
-1. 检查实际安装的 `fastsim_wholebody_qp.SolverConfig` 签名与包来源，并记录所用 Git 提交。
-2. 本兼容版本已经在以下两处构造入口中实现了默认倍率兼容。
+1. 检查实际安装的 `fastsim_wholebody_qp.SolverConfig` 签名与包来源，不要只看版本号。
+2. 在本插件以下两处 `SolverConfig(...)` 构造中，保留其他全部参数，将无条件的平滑倍率参数改为“非默认时才传”：
    - `src/fastsim_plugin_mission/task/unisolver/backends/wholebody_qp/backend.py`
    - `src/fastsim_plugin_mission/plugin.py` 的开门执行器初始化处。
 
-   默认 `velocity_smoothing_scale: 1.0` 可以使用标准 WholeBodyQP 0.2.2。
-   非默认倍率会传给 QP 构造器，接收端需要支持该参数的扩展版本。
+   将 `velocity_smoothing_scale=config.velocity_smoothing_scale,` 替换为：
 
-   整段开门播放期间，接触和碰撞 guard 读取一次完整、一致的 planning capture。
-   初始轨迹提交及末端保持使用 sealed submission，每次观测校验 run、generation、plan、session、target 和锁定关节。
+   ```python
+   **({"velocity_smoothing_scale": config.velocity_smoothing_scale}
+      if config.velocity_smoothing_scale != 1.0 else {}),
+   ```
+
+   默认1.0使用标准依赖原有的平滑行为。若要使用非默认倍率，应先确认依赖支持该字段；不支持时明确报错，不能静默忽略。
+   若已有与本机一致的扩展QP依赖，可保留本分支当前的参数传递方式。
 
 3. 单手对照与整段模式的门角容差统一为1°。当前实验源码初始化门角检测器时使用共享常量；若接收端还使用双手／handoff模式，并希望保留那些模式原来的0.005 rad容差，请在 `task/motions/door_execution.py` 初始化 `RevoluteMotion` 时按模式分开：
 
@@ -1231,7 +1235,7 @@ velocity_smoothing_scale: 1.0
 
 5. 先运行相关测试，再使用接收端的真实资产完成一次从导航、接近、夹紧到开门验收的冒烟测试。
    测试入口包括 `tests/task/test_full_door_trajectory.py`、`test_full_door_terminal.py`、`test_full_door_feasibility_restoration.py`、`test_single_grasp_acceptance.py`、`test_single_grasp_door.py`，以及 `tests/plugin/test_full_door_terminal_hold.py`、`test_wholebody_geometry.py`、`test_single_door_pipeline.py`。
-   `tests/task/test_qp_velocity_smoothing.py` 覆盖标准构造器默认值、扩展构造器的倍率传递，以及标准构造器拒绝非默认倍率的情况。
+   非默认平滑倍率测试需要扩展QP依赖；标准QP环境应验证默认1.0兼容路径，不应把缺少扩展参数误报成整段开门几何失败。
    完整双手测试还需要安装对应的 `fastsim-kinematics` 可选依赖。
 
 接收端完成后，应记录依赖来源、实际提交SHA、配置与测试结果。若要求完全复现本机性能，需要另外同步对应的WholeBodyQP改动，不能仅凭同名0.2.2版本认定源码一致。
