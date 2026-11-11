@@ -53,7 +53,8 @@ class WholeBodyQPBackend:
             collision_policy=CollisionPolicy(config.excluded_frame_pairs),
             geometry_backend=config.geometry_backend,
             geometry_device=config.geometry_device,
-            velocity_smoothing_scale=config.velocity_smoothing_scale,
+            **({"velocity_smoothing_scale": config.velocity_smoothing_scale}
+               if config.velocity_smoothing_scale != 1.0 else {}),
         )
         self._solver = WholeBodyQP(
             robot, 0, config=self._solver_config, obstacle_capacity=config.obstacle_capacity,

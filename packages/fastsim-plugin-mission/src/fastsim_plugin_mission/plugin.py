@@ -6100,7 +6100,8 @@ class MissionPlugin:
                                 capture.robot,
                                 numerical,
                                 SolverConfig(
-                                    velocity_smoothing_scale=config.velocity_smoothing_scale,
+                                    **({"velocity_smoothing_scale": config.velocity_smoothing_scale}
+                                       if config.velocity_smoothing_scale != 1.0 else {}),
                                     joint_motion={
                                         key: JointMotion(**dict(value)) for key, value in config.joint_motion.items()
                                     }

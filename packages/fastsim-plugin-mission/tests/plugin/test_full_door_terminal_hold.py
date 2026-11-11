@@ -18,11 +18,16 @@ class Harness:
         self.t=0.;self.q=0.;self.angle=0.;self.chunks=[];self.events=[];self.hold_calls=0;self.qp_calls=0
         self.drifting=drifting;self.corrupt_reference=corrupt_reference
         self._session=NS(session_id='session');self._pose_entity_ids={'door':'door'}
+        self._planning = NS(capture=self._read_guard_capture)
+        self._motion_timeout_s = 1.0
+        self.playing_trajectory = False
+        self.guard_captures = 0
         self.target=NS(descriptor=NS(max_command_rate_hz=30),entity_id='robot',joint_ids=('j',),
                        position_units=('rad',),group='arm',controller_id='joint.passthrough@1',
                        command_space_id='joint.position@1')
         self._control_references=NS(positions=lambda *a:{'j':self.q+(.01 if self.corrupt_reference and self.chunks else 0.)})
-        self.capture=NS(swept_obstacle_names=('door',),state=lambda v:self.state(),physical_positions=dict)
+        self.capture=NS(swept_obstacle_names=('door',),state=lambda v:self.state(),physical_positions=dict,
+                        prepare=self._prepare_guard_capture)
         self.config=NS(dt=.1,alignment_tolerance_m=.002,alignment_tolerance_rad=.01,
                        full_trajectory_duration_s=20.,full_trajectory_knots=5)
         self.execution=NS(single_grasp_tracking=True,robot=NS(independent=('j',)))
@@ -63,9 +68,28 @@ class Harness:
     def _publish(self,*a):self.events.append(a)
     def _validate_tree_holds(self,*a):pass
     async def _run_retained_thread(self,label,fn,*a):return fn(*a)
-    async def _capture_wholebody_step(self,**kw):return self.view()
+    async def _capture_wholebody_step(self,**kw):
+        if self.playing_trajectory:
+            raise p.PlanningCaptureError('CAPTURE_STALE', 'moving dependencies cannot seal a new submission')
+        return self.view()
+    async def _read_guard_capture(self, *, session_id, geometry, timeout):
+        assert session_id == self._session.session_id and geometry
+        self.guard_captures += 1
+        return NS(view=self.view().validated_at)
+    async def _prepare_guard_capture(self, lease):
+        assert lease.view.generation == 1
+    async def _heartbeat_planning_lease(self, lease):
+        await asyncio.Future()
+    async def _close_planning_lease(self, heartbeat, lease):
+        heartbeat.cancel()
+        await asyncio.gather(heartbeat, return_exceptions=True)
     async def _submit_sealed_arm_control(self,session,chunk,*,on_admitted,**kw):
-        self.chunks.append(chunk);on_admitted();await asyncio.sleep(.001)
+        self.chunks.append(chunk);on_admitted()
+        self.playing_trajectory = True
+        try:
+            await asyncio.sleep(.001)
+        finally:
+            self.playing_trajectory = False
         frames=chunk.tracks[0].frames
         self.q=frames[-1].values[0]
         self.t+=21. if len(self.chunks)==1 else .5
@@ -81,6 +105,7 @@ class Harness:
 def test_repeats_exact_endpoint_until_fresh_shared_stability_passes(monkeypatch):
     h=Harness(monkeypatch);result=asyncio.run(h.run())
     assert result.positions==(1.,) and len(h.chunks)==3
+    assert h.guard_captures > 0
     assert len({c.chunk_id for c in h.chunks})==3
     assert all(all(f.values==(1.,) for f in c.tracks[0].frames) for c in h.chunks[1:])
     result=next(v for k,v in h.events if k=='mission.revolute_door.full_result')

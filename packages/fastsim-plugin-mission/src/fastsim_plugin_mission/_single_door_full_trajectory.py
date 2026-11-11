@@ -1,5 +1,6 @@
 """Plan the complete retained-grasp opening before one continuous submission."""
 
+import asyncio
 from contextlib import AsyncExitStack
 from dataclasses import replace
 import math
@@ -157,13 +158,24 @@ async def run_single_door_full_trajectory(
         )
         async def observe():
             async with AsyncExitStack() as observed_resources:
-                observation = await host._capture_wholebody_step(
-                    capture=capture, target_entity_id=target.entity_id, door_entity_id=door_entity,
-                    resources=observed_resources,
-                    robot_collision_exempt_entities=collision_exempt_entities)
-                host._validate_tree_holds(observation.validated_at, target.entity_id, declaration.motion.lock_joints)
+                # The guard only reads one coherent capture. Sealing a new
+                # submission here would require the moving robot and door to
+                # remain unchanged between two captures.
+                planning = host._planning
+                if planning is None or host._session is not session:
+                    raise p.PluginContractError("whole trajectory guard lost planning or session authority")
+                lease = await planning.capture(session_id=session.session_id, geometry=True,
+                                               timeout=host._motion_timeout_s)
+                heartbeat = asyncio.create_task(host._heartbeat_planning_lease(lease))
+                observed_resources.push_async_callback(host._close_planning_lease, heartbeat, lease)
+                observed_view = lease.view
+                if ((observed_view.run_id, observed_view.generation, observed_view.plan_digest) != identity
+                        or host._session is not session or target.descriptor not in observed_view.targets):
+                    raise p.PluginContractError("whole trajectory guard lost run/session/target authority")
+                await capture.prepare(lease)
+                host._validate_tree_holds(observed_view, target.entity_id, declaration.motion.lock_joints)
                 measured = await host._run_retained_thread(
-                    f"whole-door-guard-state:{ordinal}", capture.state, observation.validated_at)
+                    f"whole-door-guard-state:{ordinal}", capture.state, observed_view)
                 try:
                     check = await host._run_retained_thread(
                         f"whole-door-guard:{ordinal}", monitor.observe, measured)

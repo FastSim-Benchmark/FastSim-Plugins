@@ -1362,13 +1362,16 @@ seconds with three fresh samples. The same angle band is used by the single-gras
 comparison controller. A numerical iteration-budget plateau may proceed to the
 unchanged final trajectory checks; it is not evidence of physical infeasibility.
 
-The public Motion API is unchanged, but enabling this mode requires the profile
-settings above. The tested local WholeBodyQP build has unpublished smoothing and
-pose-validation-cache changes. An unmodified standard WholeBodyQP 0.2.2 does not
-accept the `velocity_smoothing_scale` constructor keyword currently passed by
-this branch. The receiving Codex must apply the default-value compatibility
-recipe in the [Chinese integration instructions](README.zh-CN.md), or install a
-matching QP build, before claiming a clean-environment installation works.
-These are receiver-side instructions; the source in this branch preserves the
-locally tested controller. Sampled checks do not certify continuous collision
-freedom or planning completeness.
+Enabling this mode requires the profile settings above. This compatibility
+revision supports standard WholeBodyQP 0.2.2 with the default
+`velocity_smoothing_scale: 1.0`. Both Mission constructor paths pass the optional
+keyword only for an explicitly configured non-default scale, which requires a
+QP build supporting that parameter.
+
+During admitted full-trajectory playback, contact and collision guards read one
+coherent planning capture. Initial trajectory submission and terminal holds use
+sealed submissions. The guard validates run, generation, plan, session, target
+and held-joint identity on each capture. Integration steps are documented in the
+[Chinese instructions](README.zh-CN.md). The original experimental QP build also
+contains a pose-validation cache, so execution timing depends on the installed
+QP build. Sampled checks have the collision coverage described above.
