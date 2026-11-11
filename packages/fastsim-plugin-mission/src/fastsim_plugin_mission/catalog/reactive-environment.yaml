@@ -1,0 +1,121 @@
+schema: fastsim-component/2
+id: plugin://fastsim/reactive-environment
+version: 0.1.48
+kind: plugin
+capabilities: []
+defaults: {}
+semantics:
+  plugin:
+    role: data_consumer
+    runtime:
+      api_version: fastsim-plugin-runtime/1
+      distribution: fastsim-plugin-mission
+      distribution_version: 0.1.48
+      entry_point: fastsim.reactive-environment
+      value: fastsim_plugin_mission.reactive.plugin:plugin_factory
+    services:
+      required:
+      - scene.query
+      - event.publish
+      optional:
+      - fluid.emitters
+    bindings:
+      allowed_entity_kinds:
+      - articulation
+      - robot
+      implicit: scenario_aliases
+      mode: dynamic
+config_schema:
+  type: object
+  properties:
+    output_directory:
+      type: string
+    poll_s:
+      type: number
+      exclusiveMinimum: 0
+      maximum: 0.1
+    max_snapshot_age_s:
+      type: number
+      exclusiveMinimum: 0
+      maximum: 60
+    evaluation:
+      type: object
+      additionalProperties: true
+    rules:
+      type: array
+      minItems: 1
+      maxItems: 128
+      items:
+        type: object
+        properties:
+          name:
+            type: string
+          stable_ticks:
+            type: integer
+            minimum: 1
+            maximum: 10000
+          condition:
+            type: object
+            additionalProperties: true
+          action:
+            type: object
+            additionalProperties: true
+          rearm:
+            type: object
+            additionalProperties: true
+          guard:
+            type: object
+            additionalProperties: true
+          execution:
+            type: object
+            properties:
+              trigger:
+                type: string
+                enum:
+                - once
+                - rising
+              initial:
+                type: string
+                enum:
+                - wait_release
+                - fire
+              max_executions: {}
+              busy:
+                type: string
+                enum:
+                - queue
+                - reject
+                - coalesce
+                - parallel
+                - replace
+              queue_limit:
+                type: integer
+                minimum: 1
+                maximum: 10000
+              max_parallel:
+                type: integer
+                minimum: 1
+                maximum: 128
+              timeout_s:
+                type: number
+                exclusiveMinimum: 0
+              quota_key:
+                type: string
+            additionalProperties: false
+        required:
+        - name
+        - condition
+        - action
+        additionalProperties: false
+    event_limit:
+      type: integer
+      minimum: 1
+      maximum: 1000000
+    trace_samples:
+      type: boolean
+  required:
+  - rules
+  - output_directory
+  additionalProperties: false
+variants:
+  '*': {}
