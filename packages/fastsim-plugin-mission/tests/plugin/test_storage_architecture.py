@@ -47,6 +47,10 @@ def test_fastsim_sdk_imports_are_confined_to_adapter_package() -> None:
         # Resolve declared collision geometry through Core's read-only project
         # context before evaluating poses; this module never starts a scene.
         package_root / "evaluation" / "fruit_geometry.py",
+        # Reactive I/O is confined to the selected host and fluid adapter.
+        # Measurement algebra, conditions and scheduling remain Core-independent.
+        package_root / "reactive" / "plugin.py",
+        package_root / "reactive" / "fluid_action.py",
     }
     paths = tuple(package_root.rglob("*.py"))
     for path in paths:

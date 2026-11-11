@@ -1,0 +1,78 @@
+{
+  "scope": "Isolation of opt-in reactive plugin from tasks that do not select it",
+  "baseline_commit": "271374daf428cd92143a88e3cd26a7e8c82f5943",
+  "tested_runtime_candidate_commit": "6d9121ac7075d979c566f7ccba996eb1e751fcb9",
+  "existing_python_files_byte_identical": 298,
+  "existing_package_files_compared": 435,
+  "existing_executable_code_bytes_identical": true,
+  "unchanged_existing_contracts": [
+    "Mission factory and package root exports",
+    "existing dependency constraints and extras",
+    "version number and CLI scripts",
+    "existing component IDs, defaults, manifest contents and hashes",
+    "existing execution, planning, action and motion codecs"
+  ],
+  "intentional_shared_metadata_additions": [
+    "fastsim.plugins entry fastsim.reactive-environment",
+    "component plugin://fastsim/reactive-environment@0.1.48"
+  ],
+  "nonreactive_compilation": {
+    "passed": true,
+    "identical_execution_plan": true,
+    "digest": "9a3fca64b89df3d892d952b692769a5b649192243330fd8d2aa8cd3b9c0f3ff4",
+    "selected_plugins": [
+      "mission",
+      "record",
+      "scene_tick_observer"
+    ],
+    "reactive_component_selected": false
+  },
+  "fresh_process_legacy_lifecycle": {
+    "passed": true,
+    "reactive_import_attempts": 0,
+    "reactive_tasks_started": 0,
+    "original_control_frames_completion_policy_event_order_and_cleanup_asserted": true
+  },
+  "differential_existing_suite": {
+    "test_cases_compared": 7996,
+    "changed_outcomes": [],
+    "new_regressions": 0,
+    "baseline_summary": {
+      "passed": 7142,
+      "failed": 233,
+      "skipped": 184,
+      "errors": 438
+    },
+    "candidate_summary": {
+      "passed": 7142,
+      "failed": 233,
+      "skipped": 184,
+      "errors": 438
+    },
+    "note": "The baseline is not green in this environment. Identical failures/errors are not counted as passed; comparison is by test ID and execution phase."
+  },
+  "new_isolation_tests": {
+    "passed": 2,
+    "checks": [
+      "fresh-process legacy lifecycle with reactive imports forbidden",
+      "Core imports restricted to reactive plugin host and fluid adapter"
+    ]
+  },
+  "architecture_guard_note": "The existing SDK boundary test already fails on evaluation/place_surface_source.py in the official baseline. The new reactive I/O files are explicitly listed; existing non-reactive violations are not hidden or relaxed.",
+  "native_physical_regression": {
+    "run_id": "4f50a592618d44aeaf33f1a50a3b9223",
+    "state": "interrupted_incomplete",
+    "last_observed_sim_time_s": 50.266666666666666,
+    "triggered_sim_time_s": 46.68333333333333,
+    "full_15_seconds_validated": false,
+    "recording_finalized": false,
+    "termination_cause": "not established",
+    "no_replacement_run_started": true
+  },
+  "conclusion": "No regression was found for unselected-reactive tasks in the inspected source/package boundaries, compiled plan, lifecycle test or differential suite. Component enumeration intentionally exposes one additional plugin. This is not a universal guarantee for unknown third-party integrations or a claim that full physical regression passed.",
+  "targeted_final_suite": {
+    "passed": 139,
+    "deselected": 1,
+    "deselected_reason": "Existing optional configured-SDK adapter test requires fastsim_model; not counted as passed."
+  }
+}
