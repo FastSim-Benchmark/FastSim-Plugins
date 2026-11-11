@@ -136,14 +136,19 @@ def test_secondary_sampled_chain_expands_all_candidates():
     assert goals[1].position == pytest.approx((-1, 0, 0))
 
 
-def test_secondary_pose_objects_and_lookup_objects_are_reserved_with_the_door():
+@pytest.mark.parametrize("carrying", [False, True])
+def test_secondary_pose_objects_and_lookup_objects_are_reserved_with_the_door(carrying):
     secondary = secondary_document(tool_frame="payload")
     secondary["target"]["pose"].update(frame="object", object="cabinet")
     secondary["target"]["trans"] = [{"name": "payload_to_left", "from_object": "payload", "to_link": "left"}]
-    admitted = admit_blueprint(compile_blueprint(graph(secondary)))
-    assert MissionPlugin._task_pose_aliases(admitted) == ("cabinet", "door", "payload")
+    authored = graph(secondary)
+    if carrying:
+        authored["pull"]["action"]["motions"]["move"]["robot_collision_exempt_objects"] = ["milk"]
+    admitted = admit_blueprint(compile_blueprint(authored))
+    aliases = ("cabinet", "door", "milk", "payload") if carrying else ("cabinet", "door", "payload")
+    assert MissionPlugin._task_pose_aliases(admitted) == aliases
     plugin = object.__new__(MissionPlugin)
-    plugin._pose_entity_ids = {key: key + "-id" for key in ("cabinet", "door", "payload")}
+    plugin._pose_entity_ids = {key: key + "-id" for key in aliases}
     plugin._arm_profile_targets = {}
     plugin._solver_configuration = NS(solvers=(
         NS(key="door_qp", backend="wholebody_qp", robot_model=None, motion=None),
@@ -152,3 +157,4 @@ def test_secondary_pose_objects_and_lookup_objects_are_reserved_with_the_door():
     plugin._blueprint_motion_target = lambda _unit, _motion: NS(entity_id="robot", joint_ids=("joint",), group="body")
     resources = plugin._blueprint_resources(admitted.entries)
     assert {"object:cabinet-id", "object:door-id", "object:payload-id"} <= set(resources)
+    assert ("object:milk-id" in resources) == carrying

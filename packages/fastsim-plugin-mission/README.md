@@ -210,6 +210,33 @@ the measured door angle. Optional `handoff` adds geometry-only pull/release/push
 with robot tip presets and a dynamically transformed door-relative Pose target;
 force feedback is not required. See the [door motion contract](docs/reference/revolute-door-motion.md).
 
+For single-hand opening, the experimental `wholebody_qp` profile option
+`pipelined_execution: true` prepares one fresh observation and QP command while
+the current command plays. The next command is submitted only after the previous
+command has fully applied and its endpoint is acknowledged. This overlaps host
+work without changing `dt`, interpolation, collision checks or freshness limits;
+it does not guarantee gap-free playback when preparation takes longer than the
+current segment. The option defaults to `false` and excludes secondary-hand or
+handoff motions. `velocity_smoothing_scale` remains independent (default `1.0`).
+
+For an experimental finite continuation, also set `continuation_horizon_s: 0.1`
+(default `0`, maximum `0.1`). The command includes a checked constant-velocity
+tail and three control intervals of braking; geometry, goal proximity or joint
+limits may shorten or suppress that progression. The next proposal integrates
+from the preceding trajectory's future position and incoming velocity. It uses
+a fresh measured observation and the unchanged QP `dt` and smoothing weight.
+The SDK must support `ControlChunk.continuation_of`: at the exact scheduled cut
+it checks the named active predecessor, resource ownership, position and first
+interval velocity before transferring control without an intermediate HOLD.
+This guarantees continuity of the commanded reference at the cut, not zero
+physical tracking error or continuous acceleration. A late or rejected proposal
+does not replace the active trajectory: it finishes its checked brake and plans
+again from rest. Collision checking samples the assembled path at the existing
+joint-space resolution, predicts moving obstacles with their captured twist,
+and retains the existing contact permissions and clearance threshold. This is
+sampled validation, not a continuous collision certificate. The option requires
+the exact physical clock, grid-aligned `dt`/horizon and single-hand retained grasp.
+
 Whole-body scene preparation resolves mesh resources through the public batch
 lease API and reads bounded byte groups. Every mesh still passes identity,
 byte-count and SHA-256 checks, and triangle meshes retain their cavities.
@@ -1360,3 +1387,54 @@ attempts and does not change navigation retry policy or freshness tolerances.
 `pause_during_arm_planning: true` opts into Core's public `physics.pause@1` service. It requires the sole control producer grant. Only sequential fixed-carrier CuRobo arm motions and logical payload transitions are covered. The native lease freezes physics before capture/planning/revalidation, executes the admitted sealed chunk through the public native boundary, then releases on success, error, or cancellation. Missing service support fails preparation; other task defaults are unchanged. No collision tolerance or physical attachment is altered.
 
 This is not a settling test: an existing `settling` policy still runs with live physics outside the lease. Tasks with intentionally moving flexible bodies may omit that optional global-static precondition, but must separately validate grasp, collisions, insertion and retained connection from actual executed physics. The phone candidate is not yet production-accepted.
+
+## Experimental whole-trajectory door opening
+
+The optional `wholebody_qp.config.full_trajectory_posture_weights` mapping adds
+a soft reference to the measured joint posture at the start of opening. Its
+trapezoidal weights sum to one along the door arc, so the posture cost does not
+grow with the number of path knots. The default is an empty mapping. The tested
+G2 configuration sets `idx01_body_joint1` through `idx05_body_joint5` to `700.0`;
+base joints are omitted. This is a separate posture cost, not a change to the
+existing base/body/arm motion weights, and does not lock the waist or change
+grasp, collision, or one-degree acceptance checks.
+
+Posture tuning used two development examples (storagefurniture088 and
+refrigerator025). The subsequent 20-asset floor-scene paired evaluation froze
+both controllers and all physical inputs before its 40 runs: the pinned GitHub
+`51a07aec` baseline with acceptance-only one-degree changes passed 8/20; the
+posture-enabled controller passed 19/20; there were no baseline-only successes.
+No controller tuning occurred within that evaluation. These are descriptive
+results for those scenes and grasp poses, not a guarantee for new poses/assets.
+Earlier successful cases were additionally replanned from captured inputs;
+that check was not a repeat of their native simulations.
+
+Keep the existing Mission Blueprint and `revolute_door` API. In the existing
+`wholebody_qp` profile, set `full_trajectory_duration_s: 20.0` and
+`full_trajectory_knots: 61`; keep `pipelined_execution: false`,
+`continuation_horizon_s: 0.0`, and `velocity_smoothing_scale: 1.0`.
+The duration defaults to `0.0`, so existing configurations retain their execution
+mode. This mode requires a single retained grasp without handoff or secondary EE.
+
+All path knots are optimized together. Native distance inequalities and
+horizontal base/door support envelopes guide avoidance; dense native 3-D sampled
+validation remains mandatory. The main trajectory is submitted continuously.
+The endpoint is held first, with up to two additional seconds of measured dwell
+when the angle is in band. If needed, bounded terminal QP feedback follows,
+within a ten-second additional terminal budget. Online grasp failures cancel and
+drain the active submission. This is a global path with optional terminal feedback.
+
+Measured completion uses a **one-degree angle tolerance**, unchanged grasp/contact
+checks, and the original narrow stationary window of at least `max(0.5, 5*dt)`
+seconds with three fresh samples. The same angle band is used by the single-grasp
+comparison controller. A numerical iteration-budget plateau may proceed to the
+unchanged final trajectory checks; it is not evidence of physical infeasibility.
+
+The public Motion API is unchanged, but enabling this mode requires the profile
+settings above. Default `velocity_smoothing_scale: 1.0` omits the extension keyword
+and works with standard WholeBodyQP 0.2.2. Non-default values require a QP build
+supporting that parameter and are rejected by standard builds. The experimental
+pose-validation cache is not required for correctness; wall-clock performance
+may differ. Single-grasp tracking uses the one-degree acceptance band; other door
+modes retain their 0.005-radian detector tolerance. Sampled checks do not certify
+continuous collision freedom or planning completeness.

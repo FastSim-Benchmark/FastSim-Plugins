@@ -154,7 +154,9 @@ def test_curobo_base_keeps_physical_evidence_and_zero_solver_holds(monkeypatch, 
 
 def test_qp_base_anchor_is_fixed_during_motion_and_refreshed_for_the_next():
     capture = object.__new__(WholeBodyCapture)
-    capture.begin_motion(None, BASE)
+    capture.robot_entity, capture.door_entity = "robot", "door"
+    motion = SimpleNamespace(robot_collision_exempt_objects=())
+    capture.begin_motion(motion, BASE)
     physical = {"base_x": 3, "base_y": 4.54, "base_yaw": math.pi / 2, "arm": 0.7}
     with pytest.raises(PluginContractError, match="captured planar anchor"):
         capture.physical_positions(physical)
@@ -164,7 +166,7 @@ def test_qp_base_anchor_is_fixed_during_motion_and_refreshed_for_the_next():
     assert capture.solver_positions(after)["base_x"] == pytest.approx(0.1)
     assert capture.physical_positions(local) == pytest.approx(physical)
     assert capture.physical_positions(capture.solver_positions(after)) == pytest.approx(after)
-    capture.begin_motion(None, BASE)
+    capture.begin_motion(motion, BASE)
     assert capture.solver_positions(after)["base_x"] == 0
-    capture.begin_motion(None, ())
+    capture.begin_motion(motion, ())
     assert capture.solver_positions(after) == capture.physical_positions(after) == after

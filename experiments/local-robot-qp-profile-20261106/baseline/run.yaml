@@ -1,0 +1,614 @@
+schema: fastsim/2
+name: all-local-robot-microwave-open
+backend: isaaclab
+runtime:
+  launch_profile: headless
+  physics_hz: 60
+  control_hz: 30
+  physics_profile: accurate
+  physics_activation:
+    mode: proximity
+    radius_m: 3.0
+    update_hz: 5
+    hysteresis_m: 0.75
+  seed: 5
+  sensor_hz:
+    sensors.overview.camera.rgb: 15
+    sensors.overview.camera.intrinsics: 15
+    sensors.overview.camera.extrinsics.translation: 15
+    sensors.overview.camera.extrinsics.quaternion_xyzw: 15
+    sensors.detail.camera.rgb: 15
+    sensors.detail.camera.intrinsics: 15
+    sensors.detail.camera.extrinsics.translation: 15
+    sensors.detail.camera.extrinsics.quaternion_xyzw: 15
+scenario:
+  scene:
+    objects:
+      boxed_beverage_a:
+        use: object://data-production/fixed-1d/beverage000@1.0.0
+        pose:
+          xyz_m:
+          - 11.907873762523284
+          - -10.76063121416223
+          - 0.8759087716534266
+          quat_xyzw:
+          - 0.7071061087489371
+          - 0.0009751768743585505
+          - 0.0009751768743585507
+          - 0.7071061087489372
+        scale:
+        - 1.0
+        - 1.0
+        - 1.0
+    articulations:
+      microwave_a:
+        use: articulation://data-production/fixed-1d/microwave_a@1.0.0
+        pose:
+          xyz_m:
+          - 13.490705326040747
+          - -9.157179779411155
+          - 1.0909308317164834
+          quat_xyzw:
+          - 0.5
+          - -0.5
+          - -0.5
+          - 0.5
+        scale:
+        - 1.0
+        - 1.0
+        - 1.0
+        initial_state:
+          joints:
+            Microwave029_Door_RevoluteJoint:
+              position: 0.0
+              velocity: 0.0
+            Microwave029_Knob_RevoluteJoint:
+              position: 0.0
+              velocity: 0.0
+            Microwave029_Button1_PrismaticJoint:
+              position: 0.0
+              velocity: 0.0
+            Microwave029_Button2_PrismaticJoint:
+              position: 0.0
+              velocity: 0.0
+            Microwave029_Button3_PrismaticJoint:
+              position: 0.0
+              velocity: 0.0
+            Microwave029_Button4_PrismaticJoint:
+              position: 0.0
+              velocity: 0.0
+            Microwave029_Button5_PrismaticJoint:
+              position: 0.0
+              velocity: 0.0
+            Microwave029_Button6_PrismaticJoint:
+              position: 0.0
+              velocity: 0.0
+            Microwave029_Button7_PrismaticJoint:
+              position: 0.0
+              velocity: 0.0
+    robots:
+      g2:
+        use: robot://type-1c/g2-crsb-op3-e
+        pose:
+          xyz_m:
+          - 13.450017285765513
+          - -10.383807714951988
+          - 0.0
+          quat_xyzw:
+          - -0.0
+          - 0.0
+          - 0.7071067932881643
+          - 0.7071067690849305
+        initial_state:
+          joints:
+            joint_mobile_forward:
+              position: 0.0
+            joint_mobile_side:
+              position: 0.0
+            joint_mobile_yaw:
+              position: 0.0
+            idx01_body_joint1:
+              position: -0.001
+            idx02_body_joint2:
+              position: 0.001
+            idx03_body_joint3:
+              position: 0.0
+            idx04_body_joint4:
+              position: 0.0
+            idx05_body_joint5:
+              position: 0.0
+            idx11_head_joint1:
+              position: 0.0
+            idx12_head_joint2:
+              position: 0.0
+            idx21_arm_l_joint1:
+              position: 1.8652406834212543
+            idx61_arm_r_joint1:
+              position: -1.8652430415747527
+            idx13_head_joint3:
+              position: 0.417308224
+            idx22_arm_l_joint2:
+              position: -1.3446016860560523
+            idx62_arm_r_joint2:
+              position: -1.3445868469727493
+            idx23_arm_l_joint3:
+              position: -1.5336720557127748
+            idx63_arm_r_joint3:
+              position: 1.5336514473436358
+            idx24_arm_l_joint4:
+              position: -2.0853780088487066
+            idx64_arm_r_joint4:
+              position: -2.085378008788019
+            idx25_arm_l_joint5:
+              position: 2.9321736598404313
+            idx65_arm_r_joint5:
+              position: -2.9321736598404313
+            idx26_arm_l_joint6:
+              position: -0.20095478424065755
+            idx66_arm_r_joint6:
+              position: -0.20094755378137755
+            idx27_arm_l_joint7:
+              position: -0.1453020172095987
+            idx67_arm_r_joint7:
+              position: 0.14531460098567148
+            op3_e_joint1:
+              position: -0.0006398073164746165
+            op3_e_joint14:
+              position: 0.05099925398826599
+            op3_e_joint17:
+              position: 0.05138592794537544
+            op3_e_joint24:
+              position: -0.052060678601264954
+            op3_e_joint27:
+              position: 0.05242748185992241
+            op3_e_r_joint1:
+              position: -0.0006799118709750473
+            op3_e_r_joint14:
+              position: 0.05326833203434944
+            op3_e_r_joint17:
+              position: 0.05354342982172966
+            op3_e_r_joint24:
+              position: -0.05618363991379738
+            op3_e_r_joint27:
+              position: 0.056832704693078995
+            op3_e_joint12:
+              position: 0.014722399413585663
+            op3_e_joint22:
+              position: -0.015597238205373287
+            op3_e_r_joint12:
+              position: 0.013883698731660843
+            op3_e_r_joint22:
+              position: -0.018129033967852592
+            op3_e_joint16:
+              position: -0.05106666684150696
+            op3_e_joint26:
+              position: -0.052172787487506866
+            op3_e_r_joint16:
+              position: -0.05372686684131622
+            op3_e_r_joint26:
+              position: -0.0560515820980072
+    environment:
+      use: scene://fixed-1d/environment@1.0.0
+      pose:
+        xyz_m:
+        - 0.0
+        - 0.0
+        - 0.0
+        quat_xyzw:
+        - 0.0
+        - 0.0
+        - 0.0
+        - 1.0
+    sensors:
+      overview:
+        use: sensor://baseline/camera
+        pose:
+          xyz_m:
+          - 14.8
+          - -12.2
+          - 2.4
+          quat_xyzw:
+          - 0.4897934277015612
+          - 0.17340162979362214
+          - 0.28514810087246417
+          - 0.8054345619192773
+        params:
+          width_px: 960
+          height_px: 720
+          modalities:
+          - rgb
+      detail:
+        use: sensor://baseline/camera
+        pose:
+          xyz_m:
+          - 12.3
+          - -10.3
+          - 1.7
+          quat_xyzw:
+          - 0.5803488769517362
+          - -0.2623560327986282
+          - -0.3175773364208356
+          - 0.7025020487278818
+        params:
+          width_px: 960
+          height_px: 720
+          modalities:
+          - rgb
+  behavior:
+    task:
+      schema: mission-blueprint/3
+      name: dual1d-aligned-master
+      entry: approach-microwave-handle
+      approach-microwave-handle:
+        kind: action
+        action:
+          type: custom
+          robot: g2
+          motions:
+          - name: grasp
+            kind: pose
+            robot: g2
+            solver_profile: right_door_approach
+            ee: right_gripper_center
+            target:
+              name: world_to_right_gripper_center
+              pose:
+                source: inline
+                frame: object_link
+                object: microwave_a
+                link: Microwave029_Handle
+                data:
+                - name: right-grasp-adapted-to-local-tcp
+                  position:
+                  - 1.7037583035743694e-05
+                  - 0.030848547008081817
+                  - -3.7110599894514677e-07
+                  quaternion:
+                  - -0.5000000055759085
+                  - 0.500000032173041
+                  - -0.4999999507126876
+                  - 0.500000011538359
+              trans: []
+            grasp_object: microwave_a
+            allow_boundary_collision: end
+            constraints:
+              lock_joints:
+                except:
+                - joint_mobile_forward
+                - joint_mobile_side
+                - joint_mobile_yaw
+                - idx61_arm_r_joint1
+                - idx62_arm_r_joint2
+                - idx63_arm_r_joint3
+                - idx64_arm_r_joint4
+                - idx65_arm_r_joint5
+                - idx66_arm_r_joint6
+                - idx67_arm_r_joint7
+        next:
+          success:
+          - grasp-microwave-handle
+      grasp-microwave-handle:
+        kind: action
+        action:
+          type: custom
+          robot: g2
+          motions:
+          - name: close-left-gripper-for-handle
+            kind: joints
+            robot: g2
+            joints:
+              op3_e_r_joint1: -0.016
+            completion: all_frames_applied
+        next:
+          success:
+          - open-microwave
+      open-microwave:
+        kind: action
+        action:
+          type: custom
+          robot: g2
+          motions:
+          - name: open-microwave
+            kind: revolute_door
+            robot: g2
+            solver_profile: right_door_qp
+            ee: right_gripper_center
+            door:
+              object: microwave_a
+              joint: Microwave029_Door_RevoluteJoint
+              target_angle_rad: -1.0471975511965976
+            contact:
+              geometry: geometry.88838402628ab3a92c09bf7e
+              robot_frames:
+              - op3_e_r_link16
+              - op3_e_r_link17
+              - op3_e_r_link26
+              - op3_e_r_link27
+            free_joints:
+            - joint_mobile_forward
+            - joint_mobile_side
+            - joint_mobile_yaw
+            - idx61_arm_r_joint1
+            - idx62_arm_r_joint2
+            - idx63_arm_r_joint3
+            - idx64_arm_r_joint4
+            - idx65_arm_r_joint5
+            - idx66_arm_r_joint6
+            - idx67_arm_r_joint7
+            - idx01_body_joint1
+            - idx02_body_joint2
+            - idx03_body_joint3
+            - idx04_body_joint4
+            - idx05_body_joint5
+control:
+  default_robot: g2
+  precedence:
+  - mission
+plugins:
+  mission:
+    use: plugin://fastsim/mission
+    bindings:
+      g2: g2
+      microwave_a: microwave_a
+    session:
+      heartbeat:
+        timeout_s: 30.0
+      lease:
+        timeout_s: 600.0
+      freshness:
+        max_observation_age_sim_s: 0.25
+    config:
+      settling:
+        window_s: 0.2
+        linear_m: 0.0001
+        angular_rad: 0.001
+        timeout_s: 60.0
+      motion_duration_s: 2.0
+      motion_timeout_s: 300
+      world_capture:
+        enabled: true
+        geometry: false
+      postprocess:
+        position_tolerance_m: 0.002
+        position_tolerance_rad: 0.02
+      checkpoint:
+        enabled: false
+      robots:
+        g2:
+          model: solvers/door_weighted_robot.yaml
+          tool_frames:
+          - left_gripper_center
+          - right_gripper_center
+          limits:
+            acceleration: 4.0
+            jerk: 60.0
+      solvers:
+        right_door_qp:
+          robot: g2
+          solver: solvers/door_timing_qp.yaml
+          motion:
+            lock_joints:
+              except:
+              - joint_mobile_forward
+              - joint_mobile_side
+              - joint_mobile_yaw
+              - idx61_arm_r_joint1
+              - idx62_arm_r_joint2
+              - idx63_arm_r_joint3
+              - idx64_arm_r_joint4
+              - idx65_arm_r_joint5
+              - idx66_arm_r_joint6
+              - idx67_arm_r_joint7
+              - idx01_body_joint1
+              - idx02_body_joint2
+              - idx03_body_joint3
+              - idx04_body_joint4
+              - idx05_body_joint5
+            limits:
+              velocity:
+                joint_mobile_forward: 2.0
+                joint_mobile_side: 2.0
+                joint_mobile_yaw: 5.0
+                idx61_arm_r_joint1: 3.05
+                idx62_arm_r_joint2: 3.05
+                idx63_arm_r_joint3: 3.76
+                idx64_arm_r_joint4: 3.76
+                idx65_arm_r_joint5: 3.35
+                idx66_arm_r_joint6: 3.35
+                idx67_arm_r_joint7: 3.35
+                idx01_body_joint1: 1.21
+                idx02_body_joint2: 1.21
+                idx03_body_joint3: 1.21
+                idx04_body_joint4: 1.21
+                idx05_body_joint5: 1.21
+        right_door_approach:
+          robot: g2
+          solver: solvers/curobo.yaml#locked_waist_grasp
+          motion:
+            lock_joints:
+              except:
+              - joint_mobile_forward
+              - joint_mobile_side
+              - joint_mobile_yaw
+              - idx61_arm_r_joint1
+              - idx62_arm_r_joint2
+              - idx63_arm_r_joint3
+              - idx64_arm_r_joint4
+              - idx65_arm_r_joint5
+              - idx66_arm_r_joint6
+              - idx67_arm_r_joint7
+            limits:
+              velocity:
+                joint_mobile_yaw: 3.0
+              acceleration:
+                joint_mobile_forward: 2.0
+                joint_mobile_side: 2.0
+                idx61_arm_r_joint1: 3.0
+                idx62_arm_r_joint2: 3.0
+                idx63_arm_r_joint3: 3.0
+                idx64_arm_r_joint4: 3.0
+                idx65_arm_r_joint5: 3.0
+                idx66_arm_r_joint6: 3.0
+                idx67_arm_r_joint7: 3.0
+              jerk:
+                joint_mobile_forward: 8.0
+                joint_mobile_side: 8.0
+                joint_mobile_yaw: 16.0
+      debug_draw: false
+    access:
+      control:
+        g2:
+        - body
+        - body_right
+        - left_arm
+        - left_curobo
+        - left_gripper
+        - mobile_base
+        - mobile_manipulation_both
+        - mobile_manipulation_left
+        - mobile_manipulation_right
+        - mobile_manipulation_torso_both
+        - right_arm
+        - right_curobo
+        - right_gripper
+        - wholebody
+      observe:
+      - detail.camera.extrinsics.quaternion_xyzw
+      - detail.camera.extrinsics.translation
+      - detail.camera.intrinsics
+      - detail.camera.rgb
+      - overview.camera.extrinsics.quaternion_xyzw
+      - overview.camera.extrinsics.translation
+      - overview.camera.intrinsics
+      - overview.camera.rgb
+      - robot.joint_position.idx01_body_joint1
+      - robot.joint_position.idx02_body_joint2
+      - robot.joint_position.idx03_body_joint3
+      - robot.joint_position.idx04_body_joint4
+      - robot.joint_position.idx05_body_joint5
+      - robot.joint_position.idx11_head_joint1
+      - robot.joint_position.idx12_head_joint2
+      - robot.joint_position.idx13_head_joint3
+      - robot.joint_position.idx21_arm_l_joint1
+      - robot.joint_position.idx22_arm_l_joint2
+      - robot.joint_position.idx23_arm_l_joint3
+      - robot.joint_position.idx24_arm_l_joint4
+      - robot.joint_position.idx25_arm_l_joint5
+      - robot.joint_position.idx26_arm_l_joint6
+      - robot.joint_position.idx27_arm_l_joint7
+      - robot.joint_position.idx61_arm_r_joint1
+      - robot.joint_position.idx62_arm_r_joint2
+      - robot.joint_position.idx63_arm_r_joint3
+      - robot.joint_position.idx64_arm_r_joint4
+      - robot.joint_position.idx65_arm_r_joint5
+      - robot.joint_position.idx66_arm_r_joint6
+      - robot.joint_position.idx67_arm_r_joint7
+      - robot.joint_position.joint_mobile_forward
+      - robot.joint_position.joint_mobile_side
+      - robot.joint_position.joint_mobile_yaw
+      - robot.joint_position.op3_e_joint1
+      - robot.joint_position.op3_e_joint12
+      - robot.joint_position.op3_e_joint14
+      - robot.joint_position.op3_e_joint16
+      - robot.joint_position.op3_e_joint17
+      - robot.joint_position.op3_e_joint22
+      - robot.joint_position.op3_e_joint24
+      - robot.joint_position.op3_e_joint26
+      - robot.joint_position.op3_e_joint27
+      - robot.joint_position.op3_e_r_joint1
+      - robot.joint_position.op3_e_r_joint12
+      - robot.joint_position.op3_e_r_joint14
+      - robot.joint_position.op3_e_r_joint16
+      - robot.joint_position.op3_e_r_joint17
+      - robot.joint_position.op3_e_r_joint22
+      - robot.joint_position.op3_e_r_joint24
+      - robot.joint_position.op3_e_r_joint26
+      - robot.joint_position.op3_e_r_joint27
+      - robot.joint_velocity.idx01_body_joint1
+      - robot.joint_velocity.idx02_body_joint2
+      - robot.joint_velocity.idx03_body_joint3
+      - robot.joint_velocity.idx04_body_joint4
+      - robot.joint_velocity.idx05_body_joint5
+      - robot.joint_velocity.idx11_head_joint1
+      - robot.joint_velocity.idx12_head_joint2
+      - robot.joint_velocity.idx13_head_joint3
+      - robot.joint_velocity.idx21_arm_l_joint1
+      - robot.joint_velocity.idx22_arm_l_joint2
+      - robot.joint_velocity.idx23_arm_l_joint3
+      - robot.joint_velocity.idx24_arm_l_joint4
+      - robot.joint_velocity.idx25_arm_l_joint5
+      - robot.joint_velocity.idx26_arm_l_joint6
+      - robot.joint_velocity.idx27_arm_l_joint7
+      - robot.joint_velocity.idx61_arm_r_joint1
+      - robot.joint_velocity.idx62_arm_r_joint2
+      - robot.joint_velocity.idx63_arm_r_joint3
+      - robot.joint_velocity.idx64_arm_r_joint4
+      - robot.joint_velocity.idx65_arm_r_joint5
+      - robot.joint_velocity.idx66_arm_r_joint6
+      - robot.joint_velocity.idx67_arm_r_joint7
+      - robot.joint_velocity.joint_mobile_forward
+      - robot.joint_velocity.joint_mobile_side
+      - robot.joint_velocity.joint_mobile_yaw
+      - robot.joint_velocity.op3_e_joint1
+      - robot.joint_velocity.op3_e_joint12
+      - robot.joint_velocity.op3_e_joint14
+      - robot.joint_velocity.op3_e_joint16
+      - robot.joint_velocity.op3_e_joint17
+      - robot.joint_velocity.op3_e_joint22
+      - robot.joint_velocity.op3_e_joint24
+      - robot.joint_velocity.op3_e_joint26
+      - robot.joint_velocity.op3_e_joint27
+      - robot.joint_velocity.op3_e_r_joint1
+      - robot.joint_velocity.op3_e_r_joint12
+      - robot.joint_velocity.op3_e_r_joint14
+      - robot.joint_velocity.op3_e_r_joint16
+      - robot.joint_velocity.op3_e_r_joint17
+      - robot.joint_velocity.op3_e_r_joint22
+      - robot.joint_velocity.op3_e_r_joint24
+      - robot.joint_velocity.op3_e_r_joint26
+      - robot.joint_velocity.op3_e_r_joint27
+      services:
+      - checkpoint
+      - control
+      - control.targets
+      - event.publish
+      - observations
+      - planning.capture
+      - run.info
+      - run.lifecycle
+      - scenario.read
+      - scene.command
+      - scene.query
+      - visualization
+  record:
+    use: plugin://fastsim/record
+    config:
+      integrity: structural
+      output:
+        name: auto
+      streams:
+        observations:
+          mode: none
+          include: {}
+        cameras:
+          overview:
+            rgb: sensors.overview.camera.rgb
+            intrinsics: sensors.overview.camera.intrinsics
+            translation: sensors.overview.camera.extrinsics.translation
+            quaternion_xyzw: sensors.overview.camera.extrinsics.quaternion_xyzw
+            required: true
+            every_n_samples: 1
+          detail:
+            rgb: sensors.detail.camera.rgb
+            intrinsics: sensors.detail.camera.intrinsics
+            translation: sensors.detail.camera.extrinsics.translation
+            quaternion_xyzw: sensors.detail.camera.extrinsics.quaternion_xyzw
+            required: true
+            every_n_samples: 1
+        render_state:
+          enabled: true
+          rate_hz: 60
+        geometry:
+          enabled: false
+          rate_hz: 15
+      appearance: 'off'

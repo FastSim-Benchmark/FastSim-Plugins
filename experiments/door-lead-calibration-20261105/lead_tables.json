@@ -1,0 +1,48 @@
+{
+  "units": {
+    "radius": "m",
+    "nominal_lead": "rad"
+  },
+  "fridge_specific": [
+    [
+      0.4,
+      0.055
+    ],
+    [
+      0.6,
+      0.045
+    ],
+    [
+      0.8,
+      0.0375
+    ],
+    [
+      1.0,
+      0.025
+    ]
+  ],
+  "cross_asset_recommended": [
+    [
+      0.4,
+      0.0525
+    ],
+    [
+      0.6,
+      0.04
+    ],
+    [
+      0.8,
+      0.035
+    ],
+    [
+      1.0,
+      0.0225
+    ]
+  ],
+  "selection": "piecewise linear interpolation; retain full numeric precision",
+  "below_0_4": "evaluate at 0.4 without changing physical geometry",
+  "above_1_0": "outside validated range; no extrapolation recommended",
+  "controller_semantics": "nominal baseline only; original adaptive controller unchanged",
+  "qualification": "empirical starting values, not upper bounds or universal guarantees",
+  "fridge_0_6_exception": "refrigerator015 at 0.045 completed with non-target contact; not verified clean success"
+}

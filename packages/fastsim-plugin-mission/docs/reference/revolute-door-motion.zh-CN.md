@@ -11,6 +11,46 @@
 仓库负责 Pinocchio、Coal、Pink 和 OSQP；Mission 负责场景捕获、资源租约、物理
 绑定、控制提交和取消，不需要修改 FastSim 或 UniRoboSim 的底层实现。
 
+## 手持物体与机器人的碰撞豁免
+
+在需要持物开门的 `revolute_door` Motion 中添加：
+
+```yaml
+robot_collision_exempt_objects: [milk_box]
+```
+
+`milk_box` 是任务中已绑定的物体别名，与 `door.object` 使用相同的解析规则；可列出
+多个物体。配置位于 Motion 层，与 `door`、`contact`、`solver_profile` 同级，
+不放在 solver config 中。默认空列表保留原来的碰撞检查。
+
+对于 `scene.objects` 下的物体，还需要在 Run 的 Mission 访问配置中声明其预期运动
+范围。将以下 `planning` 字段合入已有 `plugins.mission.access`，保留原来的
+`services`、`control`、`observe`（其中必须包含 `planning.capture` 所需的服务和控制
+范围）。这里使用场景实体 ID，而不是任务别名：
+
+```yaml
+plugins:
+  mission:
+    access:
+      # 保留现有 services、control、observe
+      planning:
+        expected_motion_entities: [objects.milk_box]
+```
+
+该范围供场景重校验使用，不把物体加入机器人控制绑定。缺少此配置会报
+`expected motion entity is outside the plugin binding`。
+
+该动作会跳过每个指定物体的全部碰撞几何与所有机器人碰撞连杆之间的检查，包括
+开门过程中的 QP 和使用同一捕获的几何检查。机器人自身、未指定物体和门仍使用原有
+碰撞规则。重复或未知别名、没有碰撞几何的实体，以及指向机器人或当前门的别名会
+报错。物体仍保留在捕获中，几何、位姿和速度继续正常校验。
+
+豁免只在这一 Motion 内生效；后续 Motion 省略该字段或设置 `[]` 即恢复检查，
+复用求解器和几何缓存也不会延续豁免。配置表示调用方显式声明持物，不检测抓取、
+滑落或释放，也不要求仿真 attachment；应在已抓稳物体后使用，动作内掉落不会自动
+撤销豁免。它不创建物理附着或修改仿真接触过滤，也不新增手持物体对门、墙等环境的
+主动避障模型。完整负载规划不属于此选项。
+
 ## 可选主动手速度参考（0.1.27）
 
 `active_hand_speed_rad_s` 为 `release_then_enter` Motion 启用根据实测铰链生成的

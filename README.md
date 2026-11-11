@@ -7,6 +7,8 @@ the small, versioned interfaces used to extend them. Every directory under
 `packages/` is an independent Python distribution. The repository root is a
 development workspace; applications install only the distributions they need.
 
+Completed fixed-controller evaluation: [20-asset door comparison and four-view videos](experiments/front-horizontal-door-20-20261109/README.md) (original 2/20, current 17/20, 1° acceptance; all failures retained).
+
 ## Design boundary
 
 FastSim owns configuration compilation, execution-plan locks, simulator and plugin

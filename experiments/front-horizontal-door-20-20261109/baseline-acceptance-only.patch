@@ -1,0 +1,19 @@
+--- a/packages/fastsim-plugin-mission/src/fastsim_plugin_mission/task/motions/door_execution.py
++++ b/packages/fastsim-plugin-mission/src/fastsim_plugin_mission/task/motions/door_execution.py
+@@ -2064,6 +2064,7 @@
+                 # Single-grasp progress has an explicit nominal arc budget;
+                 # geometry and joint-rate envelopes remain independent caps.
+                 lookahead=.03 if self.single_grasp_tracking else .015,
++                tolerance=math.radians(1.) if self.single_grasp_tracking else .005,
+             )
+         # The native detector owns completion and timestamp freshness. Its
+         # fixed-lookahead return is unused: the reference below is adaptive.
+@@ -2170,7 +2171,7 @@
+                     self._single_terminal_world = root*current
+                 radius = max(self.config.alignment_tolerance_m,
+                              float(np.linalg.norm(np.cross(axis, reference_point-hinge.translation))))
+-                angular_room = .1*min(self.goal.tolerance, self.config.alignment_tolerance_rad,
++                angular_room = .1*min(.005, self.goal.tolerance, self.config.alignment_tolerance_rad,
+                                       self.config.alignment_tolerance_m/radius)
+                 low = min(self._single_terminal_low, state.measured_angle)
+                 high = max(self._single_terminal_high, state.measured_angle)

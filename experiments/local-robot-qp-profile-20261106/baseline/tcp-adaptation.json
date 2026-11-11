@@ -1,0 +1,33 @@
+{
+  "peer_urdf": "/home/ubuntu/desktop/optimize/qp_optimize/optimization/s3-single-room-1d-control30-20261105/handoff/unpacked/handoff-open-door-qp-20261105T185218+0800/assets/fixed1a-robot/assets/dependencies/demo/Fastsim/fixed/production/native/1a/planning/station-center90-single-room.urdf",
+  "local_urdf": "/home/ubuntu/desktop/robot-assets-oss-20261019/g2_crsb_op3_e/assets/urdf/g2_crsB_op3_e.urdf",
+  "original_pose": {
+    "name": "right-vertical-inner03-camera-above",
+    "position": [
+      0.0,
+      -0.006,
+      0.0
+    ],
+    "quaternion": [
+      -0.49999999442408954,
+      -0.5000000492873106,
+      0.49999998846163923,
+      -0.4999999678269573
+    ]
+  },
+  "local_tcp_pose": {
+    "name": "right-grasp-adapted-to-local-tcp",
+    "position": [
+      1.7037583035743694e-05,
+      0.030848547008081817,
+      -3.7110599894514677e-07
+    ],
+    "quaternion": [
+      -0.5000000055759085,
+      0.500000032173041,
+      -0.4999999507126876,
+      0.500000011538359
+    ]
+  },
+  "physical_gripper_pose_preserved": true
+}

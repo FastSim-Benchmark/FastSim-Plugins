@@ -1,0 +1,1125 @@
+{
+  "source_round": "new20-front-horizontal-20261109",
+  "files": [
+    {
+      "asset": "storagefurniture063",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture063/trial01/pipeline/run-01/metrics.json",
+      "bytes": 2178,
+      "sha256": "972b456910b383418d7f39f5c469ccf3295f2db23327df0181bf557a1207f77b"
+    },
+    {
+      "asset": "storagefurniture063",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture063/trial01/pipeline/run-01/report.json",
+      "bytes": 9213,
+      "sha256": "999a6489bcf43bda46ccadf8a38290c13e0c8be9bb6ebae21a8b9e601a4af2bf"
+    },
+    {
+      "asset": "storagefurniture063",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture063/trial01/pipeline/run.yaml",
+      "bytes": 21079,
+      "sha256": "b8e806fc30e7c4c52071f5edcb6b56c007553c411da403235e030a8c9e1a9731"
+    },
+    {
+      "asset": "storagefurniture063",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture063/trial01/pipeline/run-01/outputs/20261109_010550_189.fsr",
+      "bytes": 70971568,
+      "sha256": "324e3c5d85b621720f717a19833f783b0d03dacf9d4ecbfad38de98ea76dac4a"
+    },
+    {
+      "asset": "storagefurniture063",
+      "method": "whole",
+      "source_file": "round01/storagefurniture063/trial01/whole/run-01/metrics.json",
+      "bytes": 1631,
+      "sha256": "ac0128db2025b4c69e33311c9afb0d2e062fbbec7d99e83d2034b8bcdb4510e4"
+    },
+    {
+      "asset": "storagefurniture063",
+      "method": "whole",
+      "source_file": "round01/storagefurniture063/trial01/whole/run-01/report.json",
+      "bytes": 5018,
+      "sha256": "1468477a1716445c98c7c99102f64e1eb08dbef04ea70e86594477df4263ee8a"
+    },
+    {
+      "asset": "storagefurniture063",
+      "method": "whole",
+      "source_file": "round01/storagefurniture063/trial01/whole/run.yaml",
+      "bytes": 21058,
+      "sha256": "4d8a2217e3e1aadcfad88fb9fd14f4d4ba9267b1994bddfc739ad48dac89285e"
+    },
+    {
+      "asset": "storagefurniture063",
+      "method": "whole",
+      "source_file": "round01/storagefurniture063/trial01/whole/run-01/outputs/20261109_010721_241.fsr",
+      "bytes": 102525706,
+      "sha256": "d4f0114252e6504e52b84a652df3062e6eb31a7527096373841427bb14c158e9"
+    },
+    {
+      "asset": "storagefurniture064",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture064/trial01/pipeline/run-01/metrics.json",
+      "bytes": 1975,
+      "sha256": "76f8c547954213367f5d9eb734829bacbf123d5883ea467df81535e68a5a96fc"
+    },
+    {
+      "asset": "storagefurniture064",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture064/trial01/pipeline/run-01/report.json",
+      "bytes": 8970,
+      "sha256": "f8300536483264b10e077a7113ac4ec2fcfd468ab122b16f0d8f86042f6e324a"
+    },
+    {
+      "asset": "storagefurniture064",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture064/trial01/pipeline/run.yaml",
+      "bytes": 22499,
+      "sha256": "8f86619b9236e010f8aaa4f47c89a5d8431372bc192bef10fcd13593c04bcb39"
+    },
+    {
+      "asset": "storagefurniture064",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture064/trial01/pipeline/run-01/outputs/20261109_011142_687.fsr",
+      "bytes": 61647613,
+      "sha256": "639ef6abb17afa7e821d7bf8e5db4767a14a4a6ecd8ea29844c9a66ae3bc6347"
+    },
+    {
+      "asset": "storagefurniture064",
+      "method": "whole",
+      "source_file": "round01/storagefurniture064/trial01/whole/run-01/metrics.json",
+      "bytes": 1576,
+      "sha256": "0ae3eb84fc7ddc5d9dc85717f98d412bbd534d0201c4a52c1e19402b9fad127a"
+    },
+    {
+      "asset": "storagefurniture064",
+      "method": "whole",
+      "source_file": "round01/storagefurniture064/trial01/whole/run-01/report.json",
+      "bytes": 5017,
+      "sha256": "46f6ad3e9b332ffcee229de4e2ddd6dc6482b409cac919d7f2666f0c8b9099ff"
+    },
+    {
+      "asset": "storagefurniture064",
+      "method": "whole",
+      "source_file": "round01/storagefurniture064/trial01/whole/run.yaml",
+      "bytes": 22478,
+      "sha256": "f6762a71e79f2bbcff55d08794325206b59b306d439b7305cb59249ae5f04d8f"
+    },
+    {
+      "asset": "storagefurniture064",
+      "method": "whole",
+      "source_file": "round01/storagefurniture064/trial01/whole/run-01/outputs/20261109_010929_528.fsr",
+      "bytes": 101425863,
+      "sha256": "bb5738edde4fd2898592030aa6f41799a7a80a18b7f5e85d731fcb8346a44c49"
+    },
+    {
+      "asset": "storagefurniture052",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture052/trial01/pipeline/run-01/metrics.json",
+      "bytes": 2222,
+      "sha256": "a8f2c60611f958103f35a8f47e34a174fb4442275077287de99ba771452fefd7"
+    },
+    {
+      "asset": "storagefurniture052",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture052/trial01/pipeline/run-01/report.json",
+      "bytes": 9213,
+      "sha256": "038d8160b55751590bf38d2c681eea90bbbe0a1c7af6a0ce3c8d5de95902e741"
+    },
+    {
+      "asset": "storagefurniture052",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture052/trial01/pipeline/run.yaml",
+      "bytes": 20857,
+      "sha256": "760aeec1f7645f572613566713aee574c758785e5963deff76b0fea85b7cb255"
+    },
+    {
+      "asset": "storagefurniture052",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture052/trial01/pipeline/run-01/outputs/20261109_011310_904.fsr",
+      "bytes": 48063536,
+      "sha256": "73d7cf092af1934db9b11f10ab553433f4bbe4a46f24f3e459010e39d2899439"
+    },
+    {
+      "asset": "storagefurniture052",
+      "method": "whole",
+      "source_file": "round01/storagefurniture052/trial01/whole/run-01/metrics.json",
+      "bytes": 1592,
+      "sha256": "938a476f552a431dde5cd03bd7b62f86d08c34244712d3338008cedf9c02b9e8"
+    },
+    {
+      "asset": "storagefurniture052",
+      "method": "whole",
+      "source_file": "round01/storagefurniture052/trial01/whole/run-01/report.json",
+      "bytes": 4990,
+      "sha256": "d1e22c8125db3e42bb271480de3f52b10aeb809abcca3c53aefa1952450f7bc1"
+    },
+    {
+      "asset": "storagefurniture052",
+      "method": "whole",
+      "source_file": "round01/storagefurniture052/trial01/whole/run.yaml",
+      "bytes": 20836,
+      "sha256": "d3f0165f8ea40810325cbd957c7fc83f83a5b87d163e42a08178ae8a0049374d"
+    },
+    {
+      "asset": "storagefurniture052",
+      "method": "whole",
+      "source_file": "round01/storagefurniture052/trial01/whole/run-01/outputs/20261109_011419_952.fsr",
+      "bytes": 98234172,
+      "sha256": "3207c7ce70adad74d7490d20b1bb2fb2ac49b027caf630766ccffa96979967b3"
+    },
+    {
+      "asset": "storagefurniture071",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture071/trial01/pipeline/run-01/metrics.json",
+      "bytes": 2248,
+      "sha256": "14f0187bb76730110627b4497d28eb13c644fc57db2449f990ec7d5eb61ba5c4"
+    },
+    {
+      "asset": "storagefurniture071",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture071/trial01/pipeline/run-01/report.json",
+      "bytes": 9188,
+      "sha256": "435e5b9796c8acc7be0c19c97fb8aa429a5012bff5d043d9f68d57db3894be3a"
+    },
+    {
+      "asset": "storagefurniture071",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture071/trial01/pipeline/run.yaml",
+      "bytes": 22731,
+      "sha256": "33d218cc54dbe6ae77aaa101ac8eb64a074ce4ba424ea6be77f1c6d6def4b26c"
+    },
+    {
+      "asset": "storagefurniture071",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture071/trial01/pipeline/run-01/outputs/20261109_011828_256.fsr",
+      "bytes": 55832701,
+      "sha256": "26068db2bfd149bb80c19ba1f846b29fe815606bd709e3c18d87482b8d31be5a"
+    },
+    {
+      "asset": "storagefurniture071",
+      "method": "whole",
+      "source_file": "round01/storagefurniture071/trial01/whole/run-01/metrics.json",
+      "bytes": 1604,
+      "sha256": "5bd69b0c47183fd96da67cf8f31b1fe9a3defb6d56e74c75010454cc9f3e4b95"
+    },
+    {
+      "asset": "storagefurniture071",
+      "method": "whole",
+      "source_file": "round01/storagefurniture071/trial01/whole/run-01/report.json",
+      "bytes": 5016,
+      "sha256": "d91b9a66c3a3c297b512c263ca2b6093f6c54f94a2a77a7d421f97db75afe132"
+    },
+    {
+      "asset": "storagefurniture071",
+      "method": "whole",
+      "source_file": "round01/storagefurniture071/trial01/whole/run.yaml",
+      "bytes": 22710,
+      "sha256": "7587258edeed7a45bcbe7a7d7f1e412d1116752ebeb356eccd0b24e988c1a96b"
+    },
+    {
+      "asset": "storagefurniture071",
+      "method": "whole",
+      "source_file": "round01/storagefurniture071/trial01/whole/run-01/outputs/20261109_011620_948.fsr",
+      "bytes": 94446703,
+      "sha256": "e76a31007e2eddf824cbf6d21fb1fccc5ba32bc1d6e21cabb0b2294acd590d90"
+    },
+    {
+      "asset": "storagefurniture046",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture046/trial01/pipeline/run-01/metrics.json",
+      "bytes": 2213,
+      "sha256": "fa88b2f17c30dd2dcd08d32fba516c4a096f08b91a403fb086463fe71f9915cc"
+    },
+    {
+      "asset": "storagefurniture046",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture046/trial01/pipeline/run-01/report.json",
+      "bytes": 9216,
+      "sha256": "5fc5a462982002254a41def44c53a0b293e1fda9d7a0a6868fd7dd4f826aa007"
+    },
+    {
+      "asset": "storagefurniture046",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture046/trial01/pipeline/run.yaml",
+      "bytes": 21402,
+      "sha256": "71eda18acea3e6394a8dc50ae6d54cfa13495542f8d2a799e36f14e753b2feb7"
+    },
+    {
+      "asset": "storagefurniture046",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture046/trial01/pipeline/run-01/outputs/20261109_011953_719.fsr",
+      "bytes": 59547730,
+      "sha256": "360c9ed15e41f0c60ce40d262393a39f68a4a9b65efe33c64555b4729553ffc7"
+    },
+    {
+      "asset": "storagefurniture046",
+      "method": "whole",
+      "source_file": "round01/storagefurniture046/trial01/whole/run-01/metrics.json",
+      "bytes": 1627,
+      "sha256": "8ebe6f4fc35292adb1d34a9444e5ab6983687ca2c5b9b2c0c667b8728a15a3c6"
+    },
+    {
+      "asset": "storagefurniture046",
+      "method": "whole",
+      "source_file": "round01/storagefurniture046/trial01/whole/run-01/report.json",
+      "bytes": 5013,
+      "sha256": "55b546e32614003c5fe37c05763b70c48bd5c52674844a6e908d3c57ddbfdc22"
+    },
+    {
+      "asset": "storagefurniture046",
+      "method": "whole",
+      "source_file": "round01/storagefurniture046/trial01/whole/run.yaml",
+      "bytes": 21381,
+      "sha256": "35562805da543d289bb8dcdd873fa34283a8f5649f31cab15c208323ca18de3b"
+    },
+    {
+      "asset": "storagefurniture046",
+      "method": "whole",
+      "source_file": "round01/storagefurniture046/trial01/whole/run-01/outputs/20261109_012116_394.fsr",
+      "bytes": 90989303,
+      "sha256": "b813a96c48d4476ce46382e2a33e49c107d21062cc6663441b1cb8a8fa8a7abf"
+    },
+    {
+      "asset": "storagefurniture048",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture048/trial01/pipeline/run-01/metrics.json",
+      "bytes": 2193,
+      "sha256": "298ca94685c718c79b8542c657a61b5560de1f6c3930e0b4fd183ea9130e56ce"
+    },
+    {
+      "asset": "storagefurniture048",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture048/trial01/pipeline/run-01/report.json",
+      "bytes": 9215,
+      "sha256": "82b784778a786e20b294162989a7fd12cf9e2fb25c1f973636d5a6eceb2b8c8e"
+    },
+    {
+      "asset": "storagefurniture048",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture048/trial01/pipeline/run.yaml",
+      "bytes": 21856,
+      "sha256": "e52d4ede05fbd559139805f575ca37ac2de084573e1db4d5ad860db89d4e366d"
+    },
+    {
+      "asset": "storagefurniture048",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture048/trial01/pipeline/run-01/outputs/20261109_012520_029.fsr",
+      "bytes": 59712560,
+      "sha256": "327578e1f2b507687757e5b673a03bc3b0e053daf5b642a24199e96e2bed63ac"
+    },
+    {
+      "asset": "storagefurniture048",
+      "method": "whole",
+      "source_file": "round01/storagefurniture048/trial01/whole/run-01/metrics.json",
+      "bytes": 1551,
+      "sha256": "e6d22cf6f383a1b3272ca08513e74b1d5813c96cd4b697f067730baa1acc980c"
+    },
+    {
+      "asset": "storagefurniture048",
+      "method": "whole",
+      "source_file": "round01/storagefurniture048/trial01/whole/run-01/report.json",
+      "bytes": 5016,
+      "sha256": "d2509c1ecdf01851c0d8e23df1b0972b17da236c234a7c92ebd9df02df190c43"
+    },
+    {
+      "asset": "storagefurniture048",
+      "method": "whole",
+      "source_file": "round01/storagefurniture048/trial01/whole/run.yaml",
+      "bytes": 21835,
+      "sha256": "ebb937df64a99f6704d9e992c7b746445950574565b72d60b844d95d53c357e8"
+    },
+    {
+      "asset": "storagefurniture048",
+      "method": "whole",
+      "source_file": "round01/storagefurniture048/trial01/whole/run-01/outputs/20261109_012313_649.fsr",
+      "bytes": 101743750,
+      "sha256": "b7ee9d3155895f288eff3639d476f730b682020328c078c4c0dbaeb536b2d726"
+    },
+    {
+      "asset": "storagefurniture055",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture055/trial01/pipeline/run-01/metrics.json",
+      "bytes": 2263,
+      "sha256": "888bc0cdc88328b5305671bc5f8f8a77baa21c3e5b371f503a447982118f1b68"
+    },
+    {
+      "asset": "storagefurniture055",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture055/trial01/pipeline/run-01/report.json",
+      "bytes": 9189,
+      "sha256": "2b14735f3125f051e15acaf47d21682ed81a92692b4c8fe845dd4da01c0d272e"
+    },
+    {
+      "asset": "storagefurniture055",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture055/trial01/pipeline/run.yaml",
+      "bytes": 21086,
+      "sha256": "57500828175778ecca59dfaa817bbc89d24eb486a4760f7dd11efa57a0c810b0"
+    },
+    {
+      "asset": "storagefurniture055",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture055/trial01/pipeline/run-01/outputs/20261109_012643_725.fsr",
+      "bytes": 51534805,
+      "sha256": "be99d557bbb04da0bf5abc85f8d276a60ed04287189b9cd0515d3ef510406b6e"
+    },
+    {
+      "asset": "storagefurniture055",
+      "method": "whole",
+      "source_file": "round01/storagefurniture055/trial01/whole/run-01/metrics.json",
+      "bytes": 1563,
+      "sha256": "30efe01a015bf3581aa3b98501091b72a9bf486f50108419bfd3b4f0cab1bb11"
+    },
+    {
+      "asset": "storagefurniture055",
+      "method": "whole",
+      "source_file": "round01/storagefurniture055/trial01/whole/run-01/report.json",
+      "bytes": 4991,
+      "sha256": "f5bb9c5ce11ad96409e5e69d1e5f4e73cf2eeb29e7619d4ad935b0eb17c500a8"
+    },
+    {
+      "asset": "storagefurniture055",
+      "method": "whole",
+      "source_file": "round01/storagefurniture055/trial01/whole/run.yaml",
+      "bytes": 21065,
+      "sha256": "a547be01aa798ae47a19d84432c56b4057e1f32515498f17f65128cf4a3e1e17"
+    },
+    {
+      "asset": "storagefurniture055",
+      "method": "whole",
+      "source_file": "round01/storagefurniture055/trial01/whole/run-01/outputs/20261109_012756_080.fsr",
+      "bytes": 102031603,
+      "sha256": "5a19566cae26227ebdfc479550ed8a28b15f8089a093c2285540ce603116b35a"
+    },
+    {
+      "asset": "storagefurniture054",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture054/trial01/pipeline/run-01/metrics.json",
+      "bytes": 2164,
+      "sha256": "fca52545185e1aa9d74ef27037c9b3959c396de3aaf47cb5b0875f1b80d77270"
+    },
+    {
+      "asset": "storagefurniture054",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture054/trial01/pipeline/run-01/report.json",
+      "bytes": 9214,
+      "sha256": "022587fcb7a860cf4dda593107f20f034f5a24610750dd9732a22f3ba2515f52"
+    },
+    {
+      "asset": "storagefurniture054",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture054/trial01/pipeline/run.yaml",
+      "bytes": 21512,
+      "sha256": "062902500e4f399fb6547d0fe9e0150391b8de8107fb385361f946df2e056998"
+    },
+    {
+      "asset": "storagefurniture054",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture054/trial01/pipeline/run-01/outputs/20261109_013156_438.fsr",
+      "bytes": 54306864,
+      "sha256": "23a7fa86be429ed48daa7ea4d9a80183c46cf2113b30c88c4d814fcb57d82513"
+    },
+    {
+      "asset": "storagefurniture054",
+      "method": "whole",
+      "source_file": "round01/storagefurniture054/trial01/whole/run-01/metrics.json",
+      "bytes": 1630,
+      "sha256": "4a5fa3e7857020305c104aacfed366c62fe89fe358fa1f853359b69a6fd7541d"
+    },
+    {
+      "asset": "storagefurniture054",
+      "method": "whole",
+      "source_file": "round01/storagefurniture054/trial01/whole/run-01/report.json",
+      "bytes": 5015,
+      "sha256": "e8737ec470a0b32cdc475f99fadaa95c4b41b4f3fd528f89f764c8ad3b90611d"
+    },
+    {
+      "asset": "storagefurniture054",
+      "method": "whole",
+      "source_file": "round01/storagefurniture054/trial01/whole/run.yaml",
+      "bytes": 21491,
+      "sha256": "ca55912ca3dfb945059dd5d0acd630ba4c88ac730eb8995f614e53fa482c8c9a"
+    },
+    {
+      "asset": "storagefurniture054",
+      "method": "whole",
+      "source_file": "round01/storagefurniture054/trial01/whole/run-01/outputs/20261109_012959_674.fsr",
+      "bytes": 92906843,
+      "sha256": "70b2ed15d067d01bd4e47a336ec796e529a07e4a8147bc3459ae2fede6938aeb"
+    },
+    {
+      "asset": "storagefurniture084",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture084/trial01/pipeline/run-01/metrics.json",
+      "bytes": 2225,
+      "sha256": "ab8bfe5d65668af7be8b246d152c98a599cc3a35346992239e518a0fd711a827"
+    },
+    {
+      "asset": "storagefurniture084",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture084/trial01/pipeline/run-01/report.json",
+      "bytes": 9239,
+      "sha256": "9b3bc8edec254be7cb7de820799bf2ab93af8d9634743037132f162af28a1165"
+    },
+    {
+      "asset": "storagefurniture084",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture084/trial01/pipeline/run.yaml",
+      "bytes": 20855,
+      "sha256": "ceaa8dc77b67c8757a2a8ce9da967c4e2c3272229db954e8636b4f17d78f94f1"
+    },
+    {
+      "asset": "storagefurniture084",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture084/trial01/pipeline/run-01/outputs/20261109_013314_489.fsr",
+      "bytes": 44730365,
+      "sha256": "15fc8ced10182b095f7c4c30371a1d4e5d2867b24b29ccf2f4096ea9d78cfc88"
+    },
+    {
+      "asset": "storagefurniture084",
+      "method": "whole",
+      "source_file": "round01/storagefurniture084/trial01/whole/run-01/metrics.json",
+      "bytes": 2068,
+      "sha256": "6ed0625185f41ba94fb82e9e4d94913b5e54acc80be6f3b3af00bf12de612ef9"
+    },
+    {
+      "asset": "storagefurniture084",
+      "method": "whole",
+      "source_file": "round01/storagefurniture084/trial01/whole/run-01/report.json",
+      "bytes": 8074,
+      "sha256": "8f460a39828eed287484aeae8c62c156a7851eabbfa1534158d138d4886891f8"
+    },
+    {
+      "asset": "storagefurniture084",
+      "method": "whole",
+      "source_file": "round01/storagefurniture084/trial01/whole/run.yaml",
+      "bytes": 20834,
+      "sha256": "553917cf46a9ffaa667ca0f3b0e74d3e51c1d9ded6c1f8c23eca8dfec073c2b1"
+    },
+    {
+      "asset": "storagefurniture084",
+      "method": "whole",
+      "source_file": "round01/storagefurniture084/trial01/whole/run-01/outputs/20261109_013418_501.fsr",
+      "bytes": 63092862,
+      "sha256": "998e9a6f04723864c55504bf32eab661eaa1cd16f8b5b65b2789867d3ff42fe9"
+    },
+    {
+      "asset": "storagefurniture060",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture060/trial01/pipeline/run-01/metrics.json",
+      "bytes": 2240,
+      "sha256": "3081257e37b7eb4603df3248f63ee53274ebeaff9d9adb2938573ce904ae7ff8"
+    },
+    {
+      "asset": "storagefurniture060",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture060/trial01/pipeline/run-01/report.json",
+      "bytes": 9219,
+      "sha256": "e8cb791146b598a05e51c8d7b2fc1330b12cc74619c388f445916e6b694b6239"
+    },
+    {
+      "asset": "storagefurniture060",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture060/trial01/pipeline/run.yaml",
+      "bytes": 21401,
+      "sha256": "1fb92795aa7e3cc213ba71bc4fc13172b6053d6daa398eb083451e03bce692a3"
+    },
+    {
+      "asset": "storagefurniture060",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture060/trial01/pipeline/run-01/outputs/20261109_013738_858.fsr",
+      "bytes": 50308478,
+      "sha256": "1927a6eb0003322af39473c3a30e564ba29b7ec0e76e69ca4c06f4d707b57231"
+    },
+    {
+      "asset": "storagefurniture060",
+      "method": "whole",
+      "source_file": "round01/storagefurniture060/trial01/whole/run-01/metrics.json",
+      "bytes": 1631,
+      "sha256": "7a9d7c5dd7bde3a7416d26488ebc8566e109a166b7fb03bb835f2414ba052496"
+    },
+    {
+      "asset": "storagefurniture060",
+      "method": "whole",
+      "source_file": "round01/storagefurniture060/trial01/whole/run-01/report.json",
+      "bytes": 5017,
+      "sha256": "8edbe829eaa3ab117188ff60fdc107017340d702c3fae8296cc998aee4146144"
+    },
+    {
+      "asset": "storagefurniture060",
+      "method": "whole",
+      "source_file": "round01/storagefurniture060/trial01/whole/run.yaml",
+      "bytes": 21380,
+      "sha256": "37092b63f16abb8fae5ff142b952b00dd37e4c7c3c44805c5512efcbbb9e638c"
+    },
+    {
+      "asset": "storagefurniture060",
+      "method": "whole",
+      "source_file": "round01/storagefurniture060/trial01/whole/run-01/outputs/20261109_013543_624.fsr",
+      "bytes": 107050519,
+      "sha256": "f36295394949d8716f5c6993aac5f9f75e59b533f298af4706d9352995083f4a"
+    },
+    {
+      "asset": "storagefurniture066",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture066/trial01/pipeline/run-01/metrics.json",
+      "bytes": 2165,
+      "sha256": "7bba10a06f42fd63a0146c8e94ac5ea0e7418d5e68aa642e2ded031374b3f928"
+    },
+    {
+      "asset": "storagefurniture066",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture066/trial01/pipeline/run-01/report.json",
+      "bytes": 9215,
+      "sha256": "44491197561cd804bd58f8cf3ee3950b4d6aad9431196651dbb5f16851a25a68"
+    },
+    {
+      "asset": "storagefurniture066",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture066/trial01/pipeline/run.yaml",
+      "bytes": 21071,
+      "sha256": "b767df1ba5ee6507810460991e196379d1bf70d4406b2c0b1ab578fa5c93d380"
+    },
+    {
+      "asset": "storagefurniture066",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture066/trial01/pipeline/run-01/outputs/20261109_013845_055.fsr",
+      "bytes": 63585715,
+      "sha256": "faea03f21b2c3a44a0a8e643b219d29828335a297f576b5ecbcf6389e9e0f788"
+    },
+    {
+      "asset": "storagefurniture066",
+      "method": "whole",
+      "source_file": "round01/storagefurniture066/trial01/whole/run-01/metrics.json",
+      "bytes": 1564,
+      "sha256": "db9bce4b8ed6868a84628d7a39604daafed87d8e919dad30f59bf2ed9f54d86c"
+    },
+    {
+      "asset": "storagefurniture066",
+      "method": "whole",
+      "source_file": "round01/storagefurniture066/trial01/whole/run-01/report.json",
+      "bytes": 4990,
+      "sha256": "72e4a419df1af08f38b70f80b4cc862fa673224035e0e4e1ba2ed049d04c74e5"
+    },
+    {
+      "asset": "storagefurniture066",
+      "method": "whole",
+      "source_file": "round01/storagefurniture066/trial01/whole/run.yaml",
+      "bytes": 21050,
+      "sha256": "e08192b1cc94ad28ff3b4ee1b43cab1ef84be0b4527a66d7b7546209d217fb4b"
+    },
+    {
+      "asset": "storagefurniture066",
+      "method": "whole",
+      "source_file": "round01/storagefurniture066/trial01/whole/run-01/outputs/20261109_014009_781.fsr",
+      "bytes": 100812862,
+      "sha256": "e574b3994b4679ff32667a9451ba49e3947f743b136eb5a4d8a3a7c21adb8aad"
+    },
+    {
+      "asset": "storagefurniture021",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture021/trial01/pipeline/run-01/metrics.json",
+      "bytes": 1634,
+      "sha256": "7cff60db29cd9d88ae4ad37fc637062e3058f660e46a2d5732ba5fe25602fd01"
+    },
+    {
+      "asset": "storagefurniture021",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture021/trial01/pipeline/run-01/report.json",
+      "bytes": 5015,
+      "sha256": "533672dcf853a06f7917222b82975a1a603f18255e1c0baea616f233baa4de65"
+    },
+    {
+      "asset": "storagefurniture021",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture021/trial01/pipeline/run.yaml",
+      "bytes": 20746,
+      "sha256": "6371f86419733df3f6cba1f6e2d3a8e619a6cf91a71a2b8074a3e8ba54372200"
+    },
+    {
+      "asset": "storagefurniture021",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture021/trial01/pipeline/run-01/outputs/20261109_014418_668.fsr",
+      "bytes": 134699444,
+      "sha256": "f6a9884f1fa9b588ad63fbf4136666c19ad5e65df25bad242331d86999bc391a"
+    },
+    {
+      "asset": "storagefurniture021",
+      "method": "whole",
+      "source_file": "round01/storagefurniture021/trial01/whole/run-01/metrics.json",
+      "bytes": 1621,
+      "sha256": "d9da34188a0f5cfe814aaad702310189fafc32e2ab4e410fb5e712f068c00ffb"
+    },
+    {
+      "asset": "storagefurniture021",
+      "method": "whole",
+      "source_file": "round01/storagefurniture021/trial01/whole/run-01/report.json",
+      "bytes": 5016,
+      "sha256": "905d43204edb2aaf95b7e585b37239df631b723b67cc406178699d34881ab245"
+    },
+    {
+      "asset": "storagefurniture021",
+      "method": "whole",
+      "source_file": "round01/storagefurniture021/trial01/whole/run.yaml",
+      "bytes": 20725,
+      "sha256": "3b8ae90acb707e0cb326a8ae8adf4c87946c1b98b70d2ea1cde63c50f2f1c141"
+    },
+    {
+      "asset": "storagefurniture021",
+      "method": "whole",
+      "source_file": "round01/storagefurniture021/trial01/whole/run-01/outputs/20261109_014213_773.fsr",
+      "bytes": 118415358,
+      "sha256": "15396e3c5d4451444946bbd6894258656b94664f27e541fba3a82996cada8345"
+    },
+    {
+      "asset": "storagefurniture067",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture067/trial01/pipeline/run-01/metrics.json",
+      "bytes": 2196,
+      "sha256": "135bb264936f4caae1e204db85126eb7043aed9fbafdc8eb316c65424c79484e"
+    },
+    {
+      "asset": "storagefurniture067",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture067/trial01/pipeline/run-01/report.json",
+      "bytes": 9218,
+      "sha256": "35976521aebe19b45c7704dc3a20f1a16e0107d94cfe874495d9e27df9bfcadb"
+    },
+    {
+      "asset": "storagefurniture067",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture067/trial01/pipeline/run.yaml",
+      "bytes": 21184,
+      "sha256": "b2061f9535e7903522a07a5d19c777a291f4ed7ee086a5df7123ecea67fc35e4"
+    },
+    {
+      "asset": "storagefurniture067",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture067/trial01/pipeline/run-01/outputs/20261109_014636_572.fsr",
+      "bytes": 52073179,
+      "sha256": "cfdfafbfc58ffe3424831af8bdb6eadf7736a72bf0a74da21f529b1c0dbc1797"
+    },
+    {
+      "asset": "storagefurniture067",
+      "method": "whole",
+      "source_file": "round01/storagefurniture067/trial01/whole/run-01/metrics.json",
+      "bytes": 1597,
+      "sha256": "4838b9a801c06085213d9d08d55b4d0b7a138df0b80a86a8f37be30e7c948f09"
+    },
+    {
+      "asset": "storagefurniture067",
+      "method": "whole",
+      "source_file": "round01/storagefurniture067/trial01/whole/run-01/report.json",
+      "bytes": 5016,
+      "sha256": "a5f6d31e3e42492aa0ca9188f9bc2d4da74349aef3b8916ed25afc45be4d0a54"
+    },
+    {
+      "asset": "storagefurniture067",
+      "method": "whole",
+      "source_file": "round01/storagefurniture067/trial01/whole/run.yaml",
+      "bytes": 21163,
+      "sha256": "4f6d71d47d5eaf0a8446dd81eda5da72e559ae769d9105ee62314c5e800a24fe"
+    },
+    {
+      "asset": "storagefurniture067",
+      "method": "whole",
+      "source_file": "round01/storagefurniture067/trial01/whole/run-01/outputs/20261109_014754_422.fsr",
+      "bytes": 105096452,
+      "sha256": "894227f984d36a22da0a55551e9c8d9cb1ba0247d2cc8ac08556cda8103abc32"
+    },
+    {
+      "asset": "storagefurniture047",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture047/trial01/pipeline/run-01/metrics.json",
+      "bytes": 2209,
+      "sha256": "1af4d15bc5200315a5c4eb8f6d856d80b0aad4198b218451c2a6b9c9af086914"
+    },
+    {
+      "asset": "storagefurniture047",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture047/trial01/pipeline/run-01/report.json",
+      "bytes": 9215,
+      "sha256": "6a5dbeead2908479d8432ab3dc568edf767d680eeb615da492ee9e53c0004588"
+    },
+    {
+      "asset": "storagefurniture047",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture047/trial01/pipeline/run.yaml",
+      "bytes": 22280,
+      "sha256": "46901d698e6855dc07a217a20a87f4b7788c9e4332346c97af7610ad5a8cdeb2"
+    },
+    {
+      "asset": "storagefurniture047",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture047/trial01/pipeline/run-01/outputs/20261109_015214_169.fsr",
+      "bytes": 66185819,
+      "sha256": "328be7530427f5029baa61572ee28d4d99db721b562f4fa740b75b7a01d25fc1"
+    },
+    {
+      "asset": "storagefurniture047",
+      "method": "whole",
+      "source_file": "round01/storagefurniture047/trial01/whole/run-01/metrics.json",
+      "bytes": 1617,
+      "sha256": "3fcd724ff765ef2f1eb85a0631bef7bbb7956e427ac0cb05b7a20657ecf4a485"
+    },
+    {
+      "asset": "storagefurniture047",
+      "method": "whole",
+      "source_file": "round01/storagefurniture047/trial01/whole/run-01/report.json",
+      "bytes": 5015,
+      "sha256": "a132022fc5f0fcb97444476c565940702e3f61204033dfbfb1f4060b4f648c47"
+    },
+    {
+      "asset": "storagefurniture047",
+      "method": "whole",
+      "source_file": "round01/storagefurniture047/trial01/whole/run.yaml",
+      "bytes": 22259,
+      "sha256": "c2a1b8423ab1e952c32cfa16dac4275381e7479f579be4306b3b4f2fb9055fb1"
+    },
+    {
+      "asset": "storagefurniture047",
+      "method": "whole",
+      "source_file": "round01/storagefurniture047/trial01/whole/run-01/outputs/20261109_015008_393.fsr",
+      "bytes": 115426285,
+      "sha256": "c31e53404242218a7a6aad9d10c2c973c632a181a9bf583124f08044f3f37152"
+    },
+    {
+      "asset": "storagefurniture057",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture057/trial01/pipeline/run-01/metrics.json",
+      "bytes": 2269,
+      "sha256": "98cc914e5230eea16114a3e59a4b14d0a3ec5a2650e03ca9589bc8aa8aebde8e"
+    },
+    {
+      "asset": "storagefurniture057",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture057/trial01/pipeline/run-01/report.json",
+      "bytes": 9236,
+      "sha256": "15947d34a523ab5f0f5847c2b8ecbbf47ef03a4212695ce0b869aaa88d82dc70"
+    },
+    {
+      "asset": "storagefurniture057",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture057/trial01/pipeline/run.yaml",
+      "bytes": 21509,
+      "sha256": "05436d77ea54e506d9fc9f8af3a737579096d045c9ec5388be016d4ad60a2b44"
+    },
+    {
+      "asset": "storagefurniture057",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture057/trial01/pipeline/run-01/outputs/20261109_015335_147.fsr",
+      "bytes": 47477099,
+      "sha256": "6bed2fdfcceca8867c5b0fda0696e10a1604ec1d5a113d30e1f6e6414eddf6bb"
+    },
+    {
+      "asset": "storagefurniture057",
+      "method": "whole",
+      "source_file": "round01/storagefurniture057/trial01/whole/run-01/metrics.json",
+      "bytes": 2266,
+      "sha256": "83d8337173af7869a0c1a3bf221a700735d2dbcea39cb5498f7e94ec4ea62a4c"
+    },
+    {
+      "asset": "storagefurniture057",
+      "method": "whole",
+      "source_file": "round01/storagefurniture057/trial01/whole/run-01/report.json",
+      "bytes": 9227,
+      "sha256": "541831be7c284a9d1e7b88a3bb5d90a1a739fa455a4221e4a361366911677b88"
+    },
+    {
+      "asset": "storagefurniture057",
+      "method": "whole",
+      "source_file": "round01/storagefurniture057/trial01/whole/run.yaml",
+      "bytes": 21488,
+      "sha256": "291dadcc72c6358ac78699783d034fa374a2faf2bd50072a6598bd76320a1321"
+    },
+    {
+      "asset": "storagefurniture057",
+      "method": "whole",
+      "source_file": "round01/storagefurniture057/trial01/whole/run-01/outputs/20261109_015446_109.fsr",
+      "bytes": 116546994,
+      "sha256": "4d96b833dea6eb2ee8e524a44e43b5ea509f50c956d0eb14ed5e45ec4a4b6b3a"
+    },
+    {
+      "asset": "storagefurniture069",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture069/trial01/pipeline/run-01/metrics.json",
+      "bytes": 1599,
+      "sha256": "a80a11d3ffafeefb9693db060b044561cf68de98ce6f1318ed9d4db7ac1437f1"
+    },
+    {
+      "asset": "storagefurniture069",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture069/trial01/pipeline/run-01/report.json",
+      "bytes": 4988,
+      "sha256": "31b9271baa5b0ad7695d3e13f755ad1a7adab68264bd568c5345e9c6a57ed9c9"
+    },
+    {
+      "asset": "storagefurniture069",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture069/trial01/pipeline/run.yaml",
+      "bytes": 21841,
+      "sha256": "cbab6f9056029a77cd06b8116729d3cb3d9e803fa42f16ce896ce462eaa1f866"
+    },
+    {
+      "asset": "storagefurniture069",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture069/trial01/pipeline/run-01/outputs/20261109_015929_714.fsr",
+      "bytes": 117162806,
+      "sha256": "0f43bf889434fd342e19e8a2d198fc51e9c9d9a93834e4b4a76f94ec22c21e1e"
+    },
+    {
+      "asset": "storagefurniture069",
+      "method": "whole",
+      "source_file": "round01/storagefurniture069/trial01/whole/run-01/metrics.json",
+      "bytes": 1647,
+      "sha256": "9bea5ff1ad8898dbba67fd5f1e1f68412ca5b967fa59a89c8e965a3fc84554b8"
+    },
+    {
+      "asset": "storagefurniture069",
+      "method": "whole",
+      "source_file": "round01/storagefurniture069/trial01/whole/run-01/report.json",
+      "bytes": 5015,
+      "sha256": "de5d8604d5fbabfb0c5548549614d97641fda6984f89d00d469b2ce202028b53"
+    },
+    {
+      "asset": "storagefurniture069",
+      "method": "whole",
+      "source_file": "round01/storagefurniture069/trial01/whole/run.yaml",
+      "bytes": 21820,
+      "sha256": "9eacb2fd999633bdb479a1a4bae7bb254f0974754cc02fe6f4af22dff8f6d4cc"
+    },
+    {
+      "asset": "storagefurniture069",
+      "method": "whole",
+      "source_file": "round01/storagefurniture069/trial01/whole/run-01/outputs/20261109_015713_583.fsr",
+      "bytes": 110604106,
+      "sha256": "a1fa87244a62f2acd277a6aaae88a6981736a7f4d731f687f30d7ad1bac59dc1"
+    },
+    {
+      "asset": "storagefurniture070",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture070/trial01/pipeline/run-01/metrics.json",
+      "bytes": 2166,
+      "sha256": "27073b3f90635e02392ea00ffb1e3adcc5cf33cabaa01713981a70e7c294fc5f"
+    },
+    {
+      "asset": "storagefurniture070",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture070/trial01/pipeline/run-01/report.json",
+      "bytes": 9217,
+      "sha256": "d92833c540d4e483147ed460cd46528e17c4fdf3ec90fd9631b2a6c440e0012e"
+    },
+    {
+      "asset": "storagefurniture070",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture070/trial01/pipeline/run.yaml",
+      "bytes": 21183,
+      "sha256": "206d8f031f4b9336a5379c6861d03cc964db2213b894753b3aeeccf16e0660b1"
+    },
+    {
+      "asset": "storagefurniture070",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture070/trial01/pipeline/run-01/outputs/20261109_020149_087.fsr",
+      "bytes": 59576341,
+      "sha256": "4379d8fd315fe1bde9e4dc96752b687b86fe7f29c2bae9558b4a71a71ec6c56a"
+    },
+    {
+      "asset": "storagefurniture070",
+      "method": "whole",
+      "source_file": "round01/storagefurniture070/trial01/whole/run-01/metrics.json",
+      "bytes": 1586,
+      "sha256": "766248e453d7cf194e7e566aaf0ee9487d665b87629917544ad0364a6a342329"
+    },
+    {
+      "asset": "storagefurniture070",
+      "method": "whole",
+      "source_file": "round01/storagefurniture070/trial01/whole/run-01/report.json",
+      "bytes": 4991,
+      "sha256": "49c8136c84b185e43dc37c4797349d6ff224f179e3290e38dc56f6a5eeaab892"
+    },
+    {
+      "asset": "storagefurniture070",
+      "method": "whole",
+      "source_file": "round01/storagefurniture070/trial01/whole/run.yaml",
+      "bytes": 21162,
+      "sha256": "a351d5cd06e5d352ec3ad78616e9f213477050b8f634e606de9f8670161d0fe1"
+    },
+    {
+      "asset": "storagefurniture070",
+      "method": "whole",
+      "source_file": "round01/storagefurniture070/trial01/whole/run-01/outputs/20261109_020310_893.fsr",
+      "bytes": 97991968,
+      "sha256": "e5a29c084ec14e4d6a780d9383ee7e80848344f3bfc70b5f8fecbf743abf9db8"
+    },
+    {
+      "asset": "storagefurniture074",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture074/trial01/pipeline/run-01/metrics.json",
+      "bytes": 2222,
+      "sha256": "e59d097c58ae698c748a43a5cd62c71eae1ae267b41e57e6e4c46b4faaeac774"
+    },
+    {
+      "asset": "storagefurniture074",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture074/trial01/pipeline/run-01/report.json",
+      "bytes": 9218,
+      "sha256": "5fdc12fb63e95f6280b732edfa5c9768cfa4525925e11cba1cab9ba5426b34fc"
+    },
+    {
+      "asset": "storagefurniture074",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture074/trial01/pipeline/run.yaml",
+      "bytes": 20747,
+      "sha256": "68ccc2d40be5fc9c107890042c22ddff16813da752df97db4a3cd3c4cc67af0e"
+    },
+    {
+      "asset": "storagefurniture074",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture074/trial01/pipeline/run-01/outputs/20261109_020616_901.fsr",
+      "bytes": 50223747,
+      "sha256": "d9f581fa52f4580264d993496f3a2e27164e52d03a163c3acfc1aa625d4583fb"
+    },
+    {
+      "asset": "storagefurniture074",
+      "method": "whole",
+      "source_file": "round01/storagefurniture074/trial01/whole/run-01/metrics.json",
+      "bytes": 2088,
+      "sha256": "14bf684cbbb772963cc72468ad25009452f1f82590f5fea833c2edb9a0d6bc6a"
+    },
+    {
+      "asset": "storagefurniture074",
+      "method": "whole",
+      "source_file": "round01/storagefurniture074/trial01/whole/run-01/report.json",
+      "bytes": 8076,
+      "sha256": "7d31a4ad16b6a5a9a25c423cbe6c1268c7ae58d8a545f7b72de55c422b4991c9"
+    },
+    {
+      "asset": "storagefurniture074",
+      "method": "whole",
+      "source_file": "round01/storagefurniture074/trial01/whole/run.yaml",
+      "bytes": 20726,
+      "sha256": "77956edd332c67eec6a43f9306a219aa3bbcaf07d42e3827aea25dbaf49427a3"
+    },
+    {
+      "asset": "storagefurniture074",
+      "method": "whole",
+      "source_file": "round01/storagefurniture074/trial01/whole/run-01/outputs/20261109_020514_770.fsr",
+      "bytes": 39804765,
+      "sha256": "49a2bcfd47f1564f804bbab3929e1abe1210500e2c1bf822bf58637ba91580b3"
+    },
+    {
+      "asset": "storagefurniture034",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture034/trial01/pipeline/run-01/metrics.json",
+      "bytes": 2209,
+      "sha256": "0e2bcc18e61b98089f3d7888515c29f0fe8f1020cf54cbd28450c9c3ab71a393"
+    },
+    {
+      "asset": "storagefurniture034",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture034/trial01/pipeline/run-01/report.json",
+      "bytes": 9215,
+      "sha256": "28ecd1dc60ee6840f6dd07dc2ca448a2473d43b91a92d2ff4da77a60e075ff27"
+    },
+    {
+      "asset": "storagefurniture034",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture034/trial01/pipeline/run.yaml",
+      "bytes": 21301,
+      "sha256": "ccc8f150f75fe55226097430739f8e06adb0b2b5cc9bd44853b060f48e2844c3"
+    },
+    {
+      "asset": "storagefurniture034",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture034/trial01/pipeline/run-01/outputs/20261109_020733_401.fsr",
+      "bytes": 59562847,
+      "sha256": "584942c416ad575df39d69cd726a02537f14d4b691e02fd51b8e598f3f32216a"
+    },
+    {
+      "asset": "storagefurniture034",
+      "method": "whole",
+      "source_file": "round01/storagefurniture034/trial01/whole/run-01/metrics.json",
+      "bytes": 1628,
+      "sha256": "fcc60bed71bb82697836531555c1c5c62236b8b8a705904995a48ce801e79cdd"
+    },
+    {
+      "asset": "storagefurniture034",
+      "method": "whole",
+      "source_file": "round01/storagefurniture034/trial01/whole/run-01/report.json",
+      "bytes": 5015,
+      "sha256": "cbc78d550848b3d073fef3a287db5ffc011bf83f786320facba49b74889f1eef"
+    },
+    {
+      "asset": "storagefurniture034",
+      "method": "whole",
+      "source_file": "round01/storagefurniture034/trial01/whole/run.yaml",
+      "bytes": 21280,
+      "sha256": "7da94c53c1719766816b0940d076fb7d017846c8f4f23e9367ab386b4258099c"
+    },
+    {
+      "asset": "storagefurniture034",
+      "method": "whole",
+      "source_file": "round01/storagefurniture034/trial01/whole/run-01/outputs/20261109_020902_603.fsr",
+      "bytes": 102452713,
+      "sha256": "e1613e63960439b8bc573d7ff4d16740771d7486770b9558cbf45876632ffc41"
+    },
+    {
+      "asset": "storagefurniture075",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture075/trial01/pipeline/run-01/metrics.json",
+      "bytes": 2213,
+      "sha256": "6058078f772b1b5a8ecab36dacfe69a16cf53a0f567ecbf450343056ada47a62"
+    },
+    {
+      "asset": "storagefurniture075",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture075/trial01/pipeline/run-01/report.json",
+      "bytes": 9217,
+      "sha256": "54a92681f5fc70af10c23609e0853b5b40dfe508b3254b5d8183fab9d73d1284"
+    },
+    {
+      "asset": "storagefurniture075",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture075/trial01/pipeline/run.yaml",
+      "bytes": 20966,
+      "sha256": "37211a69b2d9d86d218781f3f66ef7dbb2e0880371d3a48e9eeaa9637441aac4"
+    },
+    {
+      "asset": "storagefurniture075",
+      "method": "pipeline",
+      "source_file": "round01/storagefurniture075/trial01/pipeline/run-01/outputs/20261109_021330_017.fsr",
+      "bytes": 59477125,
+      "sha256": "752c558aa1ff8ab76cb294f3a54090a47f3eb68c7343c0dbe2c7ab0e8c8c39d9"
+    },
+    {
+      "asset": "storagefurniture075",
+      "method": "whole",
+      "source_file": "round01/storagefurniture075/trial01/whole/run-01/metrics.json",
+      "bytes": 1662,
+      "sha256": "1430b6690e39a81991d0031cbca322dc18c754a3276e7d6048fc20b00aa1f14a"
+    },
+    {
+      "asset": "storagefurniture075",
+      "method": "whole",
+      "source_file": "round01/storagefurniture075/trial01/whole/run-01/report.json",
+      "bytes": 4990,
+      "sha256": "005a6dcbb6dd4bf11d955824d6b01249c18b144e0cffa814d577b8adea30e43b"
+    },
+    {
+      "asset": "storagefurniture075",
+      "method": "whole",
+      "source_file": "round01/storagefurniture075/trial01/whole/run.yaml",
+      "bytes": 20945,
+      "sha256": "9ae7d86c9436e0be47788b4112223d4a7deb401705566d539247e5802ea4c1ff"
+    },
+    {
+      "asset": "storagefurniture075",
+      "method": "whole",
+      "source_file": "round01/storagefurniture075/trial01/whole/run-01/outputs/20261109_021125_605.fsr",
+      "bytes": 100174872,
+      "sha256": "70c33a955f8dbf52e838acfe90986c08f2db7d8ee25d76b912bbbe5911ffa567"
+    }
+  ]
+}

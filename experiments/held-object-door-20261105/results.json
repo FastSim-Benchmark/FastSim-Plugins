@@ -1,0 +1,109 @@
+{
+  "scope": "Two consecutive 30 Hz trials and the previously successful 60 Hz reference; not a statistical reliability comparison.",
+  "qp_dt_s": 0.1,
+  "physical_fixture": "Orange 0.08 kg box physically attached to the right gripper with gravity disabled; grasp acquisition is not demonstrated.",
+  "collision_exemption": "Robot/object QP collision permission only; no carried-object environment avoidance model.",
+  "trials": [
+    {
+      "run": "run-enabled-04",
+      "control_hz": 60,
+      "physics_hz": 60,
+      "other_parameters_match_baseline": true,
+      "success": true,
+      "final_door_angle_deg": 57.33387830827265,
+      "target_angle_deg": 57.29577951308232,
+      "angle_goal_reached": true,
+      "control_steps": 147,
+      "last_grasp_error_mm": 1.3605508480966584,
+      "max_grasp_error_mm": 4.040274832477743,
+      "min_reported_distance_mm": 8.42547623330874,
+      "qp_progress_interval_median_s": 0.1833333333333318,
+      "terminal_sim_time_s": 30.9,
+      "opening_sim_time_s": 25.633333333333333,
+      "failure_messages": [],
+      "errors": [],
+      "recordings": [
+        {
+          "filename": "20261105_180811_985.fsr",
+          "sha256": "0954ead64eaa1ad6adc406701712e5e314b2f2d2afe66d4a336723c2d083dd28"
+        }
+      ]
+    },
+    {
+      "run": "run-control30-01",
+      "control_hz": 30,
+      "physics_hz": 60,
+      "other_parameters_match_baseline": true,
+      "success": true,
+      "final_door_angle_deg": 57.11356372640472,
+      "target_angle_deg": 57.29577951308232,
+      "angle_goal_reached": true,
+      "control_steps": 147,
+      "last_grasp_error_mm": 0.7069547555082394,
+      "max_grasp_error_mm": 3.937625913696333,
+      "min_reported_distance_mm": 8.468165885231727,
+      "qp_progress_interval_median_s": 0.16666666666666785,
+      "terminal_sim_time_s": 30.766666666666666,
+      "opening_sim_time_s": 25.416666666666664,
+      "failure_messages": [],
+      "errors": [],
+      "recordings": [
+        {
+          "filename": "20261105_182742_678.fsr",
+          "sha256": "89a438cb6f168f2b1c33fb46bc3136e0038894065371a7a83e5b3f6122689aa5"
+        }
+      ]
+    },
+    {
+      "run": "run-control30-02",
+      "control_hz": 30,
+      "physics_hz": 60,
+      "other_parameters_match_baseline": true,
+      "success": true,
+      "final_door_angle_deg": 57.15646414458157,
+      "target_angle_deg": 57.29577951308232,
+      "angle_goal_reached": true,
+      "control_steps": 146,
+      "last_grasp_error_mm": 0.7338459340285497,
+      "max_grasp_error_mm": 3.936751116094104,
+      "min_reported_distance_mm": 8.467472334506127,
+      "qp_progress_interval_median_s": 0.16666666666666785,
+      "terminal_sim_time_s": 30.75,
+      "opening_sim_time_s": 25.316666666666666,
+      "failure_messages": [],
+      "errors": [],
+      "recordings": [
+        {
+          "filename": "20261105_182940_273.fsr",
+          "sha256": "5e601fb847b1210c74875236044fcc6d3d2194c9077d1130ab64a396096e774b"
+        }
+      ]
+    }
+  ],
+  "upload_branch_integration_trial": {
+    "run": "run-control30-upload-branch",
+    "control_hz": 30,
+    "physics_hz": 60,
+    "other_parameters_match_baseline": true,
+    "success": true,
+    "final_door_angle_deg": 57.11751157574499,
+    "target_angle_deg": 57.29577951308232,
+    "angle_goal_reached": true,
+    "control_steps": 146,
+    "last_grasp_error_mm": 0.7544326749777454,
+    "max_grasp_error_mm": 4.041016555065268,
+    "min_reported_distance_mm": 8.43249637248412,
+    "qp_progress_interval_median_s": 0.16666666666666785,
+    "terminal_sim_time_s": 30.666666666666668,
+    "opening_sim_time_s": 25.333333333333332,
+    "failure_messages": [],
+    "errors": [],
+    "recordings": [
+      {
+        "filename": "20261105_184538_941.fsr",
+        "sha256": "39a76680624d662b9086321f1c4158d25d109e438a0171179ce4bc78ca8bd13c"
+      }
+    ],
+    "source": "upload_branch_source_sha256 in source-manifest.json"
+  }
+}

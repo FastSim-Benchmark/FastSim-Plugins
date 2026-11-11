@@ -24,7 +24,8 @@ from .test_fastsim_contract import _binding, _Scenario
 
 @pytest.mark.parametrize("stage", ["prepare", "revalidate"])
 @pytest.mark.parametrize("failure", ["transient", "exhausted", "reset", "cancelled", "close"])
-def test_wholebody_recaptures_before_solving_and_closes_each_attempt(monkeypatch, stage, failure):
+@pytest.mark.parametrize("carrying", [False, True])
+def test_wholebody_recaptures_before_solving_and_closes_each_attempt(monkeypatch, stage, failure, carrying):
     async def run():
         monkeypatch.setattr(mission_module, "_CAPTURE_STALE_RETRY_LIMIT", 2)
         plugin = object.__new__(mission_module.MissionPlugin)
@@ -42,7 +43,8 @@ def test_wholebody_recaptures_before_solving_and_closes_each_attempt(monkeypatch
                     raise RuntimeError("resource close failed")
 
             async def revalidate(self, **kwargs):
-                assert kwargs["expected_motion_entities"] == ("door", "robot")
+                assert kwargs["expected_motion_entities"] == (("door", "milk", "robot") if carrying
+                                                             else ("door", "robot"))
                 if stage == "revalidate":
                     fail()
 
@@ -76,6 +78,7 @@ def test_wholebody_recaptures_before_solving_and_closes_each_attempt(monkeypatch
             if failure == "transient":
                 await plugin._capture_wholebody_step(
                     capture=capture, target_entity_id="robot", door_entity_id="door", resources=resources,
+                    robot_collision_exempt_entities=("milk",) if carrying else (),
                 )
                 assert len(leases) == 2 and not leases[-1].closed and not valid_closed
             else:
@@ -84,6 +87,7 @@ def test_wholebody_recaptures_before_solving_and_closes_each_attempt(monkeypatch
                 with pytest.raises(expected):
                     await plugin._capture_wholebody_step(
                         capture=capture, target_entity_id="robot", door_entity_id="door", resources=resources,
+                        robot_collision_exempt_entities=("milk",) if carrying else (),
                     )
                 assert len(leases) == (3 if failure == "exhausted" else 1)
         assert all(lease.closed for lease in leases)
@@ -94,8 +98,9 @@ def test_wholebody_recaptures_before_solving_and_closes_each_attempt(monkeypatch
 
 @pytest.mark.parametrize("outcome,mode", [
     (outcome, mode) for outcome in ("complete", "reject", "budget", "stale-start")
-    for mode in ("single", "secondary", "handoff")
-] + [("incremental-release", "handoff"), ("release-clear-hold", "handoff"),
+    for mode in ("single", "secondary", "handoff", "carrying")
+] + [("stale-later", "single"), ("stale-later-exhausted", "single"), ("stale-later-unsafe", "single"),
+     ("incremental-release", "handoff"), ("release-clear-hold", "handoff"),
      ("release-unload-hold", "handoff"),
      ("release-unload-overlap", "handoff"),
      ("preflight-revalidate", "handoff"),
@@ -106,7 +111,7 @@ def test_wholebody_recaptures_before_solving_and_closes_each_attempt(monkeypatch
 def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
     monkeypatch, tmp_path, outcome, mode, with_reference,
 ):
-    secondary, handoff = mode != "single", mode == "handoff"
+    secondary, handoff = mode in ("secondary", "handoff"), mode == "handoff"
     async def run():
         plugin, target, lease, _service, _solver = await _configured_plugin(monkeypatch, tmp_path)
         clock_view = lease.revalidation.validated_at
@@ -115,6 +120,11 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
             clock_view.run_id, clock_view.plan_digest, _binding(), PluginServices({"run.info": RunClock(scenario)}),
         )
         body_overlap = outcome == "release-unload-overlap"
+        single_retry = outcome.startswith("stale-later")
+        restored_single_commands = []
+        if single_retry:
+            monkeypatch.setattr(mission_module, "_CAPTURE_STALE_RETRY_LIMIT", 2)
+            plugin._run_id, plugin._plan_digest = clock_view.run_id, clock_view.plan_digest
         unload_hold = outcome in {"release-unload-hold", "release-unload-overlap"}
         clear_hold = outcome == "release-clear-hold" or unload_hold
         incremental = outcome == "incremental-release" or clear_hold
@@ -128,7 +138,7 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
             target.positions += (0.,)
             target.position_units += ("m",)
         plugin._motion_timeout_s = (
-            0.8 if unload_hold else 0.6 if clear_hold else 0.3 if incremental or preflight else 0.1
+            1.0 if single_retry else 0.8 if unload_hold else 0.6 if clear_hold else 0.3 if incremental or preflight else 0.1
         )
         observed = []
         preflight_seals = []
@@ -191,8 +201,9 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
         class Capture:
             robot = None
             swept_obstacle_names = frozenset(("panel",))
-            def begin_motion(self, motion, planar_joints):
+            def begin_motion(self, motion, planar_joints, *, robot_collision_exempt_entities=()):
                 assert not planar_joints
+                assert robot_collision_exempt_entities == (("objects.milk",) if mode == "carrying" else ())
 
             def physical_positions(self, positions):
                 return positions
@@ -206,7 +217,7 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
 
             async def prepare(self, source):
                 assert source is lease
-                if preflight:
+                if preflight or single_retry:
                     if observed:
                         assert lease.closed and lease.revalidation.closed
                     lease.closed = lease.revalidation.closed = False
@@ -267,8 +278,22 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
             def _requires_grasp_drive_reference(self):
                 return False
 
+            def _checkpoint_single_command(self):
+                if not single_retry or self.steps == 0:
+                    return None
+                return SimpleNamespace(values={"command_q": dict(self.command_q), "steps": self.steps})
+
+            def _command_positions(self, q, state):
+                return dict(q)
+
+            def _restore_single_command(self, checkpoint):
+                restored_single_commands.append(checkpoint)
+                self.command_q = dict(checkpoint.values["command_q"])
+                self.steps = checkpoint.values["steps"]
+
             def step(self, state):
                 self.steps += 1
+                self.command_q = dict(state.positions)
                 if self.serial_handoff:
                     assert self.handoff.swept_obstacle_names == frozenset(("panel",))
                 if secondary and self.steps == 1:
@@ -325,6 +350,8 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
                 complete = self.steps == (3 if preflight else 2) and outcome in {
                     "complete", "stale-start", "preflight-revalidate",
                 }
+                if single_retry:
+                    complete = self.steps == 3
                 return WholeBodyCommand(state.positions, complete,
                                         0.8 if self.steps == 2 else 0.0, 0.05, 0.0, 0.4)
 
@@ -349,7 +376,7 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
             configure_motion=lambda key, numeric: (configurations.append((key, numeric)), Ok(None))[1],
         )
         plugin._validate_tree_holds = lambda *_args: None
-        plugin._pose_entity_ids = {"door": "doors.door"}
+        plugin._pose_entity_ids = {"door": "doors.door", "milk": "objects.milk"}
         velocity_limits = {name: .25 + .05 * index for index, name in enumerate(target.joint_ids)}
         construction_limits = {
             "velocity": dict.fromkeys(target.joint_ids, 1.),
@@ -383,6 +410,8 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
             return execution
         monkeypatch.setattr(door_execution, "RevoluteDoorExecution", create_execution)
         data = document()
+        if mode == "carrying":
+            data["robot_collision_exempt_objects"] = ["milk"]
         if secondary:
             data["secondary_ee"] = secondary_document()
         if handoff:
@@ -437,6 +466,20 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
                 return await original_submit(session, chunk, **kwargs)
 
             plugin._submit_sealed_arm_control = submit
+        if single_retry:
+            original_submit = plugin._submit_sealed_arm_control
+
+            async def submit_single(session, chunk, **kwargs):
+                attempted_chunks.append(chunk)
+                if len(attempted_chunks) > 1 and (
+                    outcome != "stale-later" or len(attempted_chunks) == 2
+                ):
+                    error_type = (mission_module.PlanningCaptureError if outcome == "stale-later-unsafe"
+                                  else mission_module._UnappliedSealedCaptureStale)
+                    raise error_type("CAPTURE_STALE", "injected expired observation")
+                return await original_submit(session, chunk, **kwargs)
+
+            plugin._submit_sealed_arm_control = submit_single
         if outcome == "reject":
             with pytest.raises(RuntimeError, match="infeasible"):
                 await plugin._submit_revolute_door_bounded(
@@ -514,6 +557,12 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
                         "plan_digest", "sim_tick",
                     ))
                 assert not hasattr(preflight_error, "__notes__")
+        elif outcome in {"stale-later-exhausted", "stale-later-unsafe"}:
+            with pytest.raises(mission_module.PlanningCaptureError, match="expired"):
+                await plugin._submit_revolute_door_bounded(target=target, motion=motion, ordinal=1)
+            assert len(restored_single_commands) == (2 if outcome == "stale-later-exhausted" else 0)
+            assert len(attempted_chunks) == (4 if outcome == "stale-later-exhausted" else 2)
+            assert len(plugin._session.submissions) == 1
         elif outcome == "budget":
             with pytest.raises(PluginContractError, match="timeout-derived command budget"):
                 await plugin._submit_revolute_door_bounded(
@@ -528,16 +577,23 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
             assert result.postprocess_payload["verification_mode"] == "measured_door_joint_angle"
             assert result.postprocess_payload["secondary_error_m"] == 0.4  # Never a second completion gate.
             assert len(plugin._session.submissions) == (
-                7 if unload_hold else 5 if clear_hold else 3 if incremental else 1
+                2 if single_retry else 7 if unload_hold else 5 if clear_hold else 3 if incremental else 1
             )
             chunk, seal = plugin._session.submissions[0]
-            assert seal is (preflight_seals[1] if preflight else lease.revalidation.submission)
+            assert seal is (preflight_seals[0] if single_retry else preflight_seals[1] if preflight
+                            else lease.revalidation.submission)
             assert chunk.execution.completion is CompletionPolicy.ALL_FRAMES_APPLIED
             assert len(chunk.tracks) == 1
             assert chunk.tracks[0].frames[0].axes == target.joint_ids
             assert chunk.tracks[0].frames[0].values == tuple(initial_reference[name] for name in target.joint_ids)
-            assert len(observed) == (8 if unload_hold else 6 if clear_hold else 4 if incremental
+            assert len(observed) == (4 if single_retry else 8 if unload_hold else 6 if clear_hold else 4 if incremental
                                      else 3 if outcome == "stale-start" or preflight else 2)
+            if single_retry:
+                assert len(restored_single_commands) == 1
+                discarded = [payload for topic, payload in plugin._events.events
+                             if topic == "mission.revolute_door.command_discarded"]
+                assert len(discarded) == 1 and discarded[0]["sdk_zero_applied"] is True
+                assert len({c.chunk_id for c in attempted_chunks}) == 3
             if body_overlap:
                 assert release_calls == [{"grip": .0005}, {"grip": .0002}, {"grip": .00015},
                                          {"grip": .0007}, {"grip": .00055}, {"grip": .00050}]
@@ -577,7 +633,9 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
             # the worker. An outer catch would still leave this failure recorded.
             assert not background_failures
         assert execution.closed and lease.closed and lease.revalidation.closed
-        assert all(entities == ("doors.door", "robots.arm") for entities, _timeout in lease.revalidation_calls)
+        expected_entities = (("doors.door", "objects.milk", "robots.arm") if mode == "carrying"
+                             else ("doors.door", "robots.arm"))
+        assert all(entities == expected_entities for entities, _timeout in lease.revalidation_calls)
 
     asyncio.run(run())
 
