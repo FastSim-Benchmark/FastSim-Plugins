@@ -1,0 +1,191 @@
+[
+  {
+    "asset": "storagefurniture052",
+    "method": "pipeline",
+    "stage": "opening",
+    "target_angle_deg": 70,
+    "final_angle_deg": 8.457912895459646,
+    "primary_error": "revolute_door lost established opposing grasp contacts",
+    "native_outcome": "unproven"
+  },
+  {
+    "asset": "storagefurniture066",
+    "method": "pipeline",
+    "stage": "opening",
+    "target_angle_deg": 60,
+    "final_angle_deg": 14.334697303571474,
+    "primary_error": "revolute_door lost established opposing grasp contacts",
+    "native_outcome": "unproven"
+  },
+  {
+    "asset": "storagefurniture064",
+    "method": "pipeline",
+    "stage": "opening",
+    "target_angle_deg": 65,
+    "final_angle_deg": 15.055572544047545,
+    "primary_error": "revolute_door lost established opposing grasp contacts",
+    "native_outcome": "unproven"
+  },
+  {
+    "asset": "storagefurniture063",
+    "method": "pipeline",
+    "stage": "opening",
+    "target_angle_deg": 60,
+    "final_angle_deg": 9.044761895173496,
+    "primary_error": "revolute_door lost established opposing grasp contacts",
+    "native_outcome": "unproven"
+  },
+  {
+    "asset": "storagefurniture057",
+    "method": "pipeline",
+    "stage": "opening",
+    "target_angle_deg": 80,
+    "final_angle_deg": 1.2274142355986755,
+    "primary_error": "revolute_door captured EE/door position drifted: 0.002470 m",
+    "native_outcome": "unproven"
+  },
+  {
+    "asset": "storagefurniture057",
+    "method": "whole",
+    "stage": "opening",
+    "target_angle_deg": 80,
+    "final_angle_deg": 83.20299439345334,
+    "primary_error": "terminal feedback left its three-degree correction neighborhood",
+    "native_outcome": "unproven"
+  },
+  {
+    "asset": "storagefurniture047",
+    "method": "pipeline",
+    "stage": "opening",
+    "target_angle_deg": 75,
+    "final_angle_deg": 6.790780259162247,
+    "primary_error": "revolute_door lost established opposing grasp contacts",
+    "native_outcome": "unproven"
+  },
+  {
+    "asset": "storagefurniture070",
+    "method": "pipeline",
+    "stage": "opening",
+    "target_angle_deg": 65,
+    "final_angle_deg": 12.271877721390073,
+    "primary_error": "revolute_door lost established opposing grasp contacts",
+    "native_outcome": "unproven"
+  },
+  {
+    "asset": "storagefurniture075",
+    "method": "pipeline",
+    "stage": "opening",
+    "target_angle_deg": 80,
+    "final_angle_deg": 14.854604473003674,
+    "primary_error": "revolute_door lost established opposing grasp contacts",
+    "native_outcome": "unproven"
+  },
+  {
+    "asset": "storagefurniture046",
+    "method": "pipeline",
+    "stage": "opening",
+    "target_angle_deg": 80,
+    "final_angle_deg": 15.241695198930392,
+    "primary_error": "revolute_door lost established opposing grasp contacts",
+    "native_outcome": "unproven"
+  },
+  {
+    "asset": "storagefurniture034",
+    "method": "pipeline",
+    "stage": "opening",
+    "target_angle_deg": 75,
+    "final_angle_deg": 17.05299135737878,
+    "primary_error": "revolute_door lost established opposing grasp contacts",
+    "native_outcome": "unproven"
+  },
+  {
+    "asset": "storagefurniture060",
+    "method": "pipeline",
+    "stage": "opening",
+    "target_angle_deg": 80,
+    "final_angle_deg": 0.46682203206836237,
+    "primary_error": "revolute_door lost established opposing grasp contacts",
+    "native_outcome": "unproven"
+  },
+  {
+    "asset": "storagefurniture071",
+    "method": "pipeline",
+    "stage": "opening",
+    "target_angle_deg": 75,
+    "final_angle_deg": 10.571130735979278,
+    "primary_error": "revolute_door lost established opposing grasp contacts",
+    "native_outcome": "unproven"
+  },
+  {
+    "asset": "storagefurniture067",
+    "method": "pipeline",
+    "stage": "opening",
+    "target_angle_deg": 70,
+    "final_angle_deg": 11.310805218372163,
+    "primary_error": "revolute_door lost established opposing grasp contacts",
+    "native_outcome": "unproven"
+  },
+  {
+    "asset": "storagefurniture048",
+    "method": "pipeline",
+    "stage": "opening",
+    "target_angle_deg": 60,
+    "final_angle_deg": 6.120827067156383,
+    "primary_error": "revolute_door lost established opposing grasp contacts",
+    "native_outcome": "unproven"
+  },
+  {
+    "asset": "storagefurniture084",
+    "method": "pipeline",
+    "stage": "opening",
+    "target_angle_deg": 75,
+    "final_angle_deg": 1.2426565497834994,
+    "primary_error": "revolute_door captured EE/door position drifted: 0.004242 m",
+    "native_outcome": "unproven"
+  },
+  {
+    "asset": "storagefurniture084",
+    "method": "whole",
+    "stage": "opening",
+    "target_angle_deg": 75,
+    "final_angle_deg": -0.00014654232041646432,
+    "primary_error": "robot or door moved during full trajectory planning; discard plan",
+    "native_outcome": "unproven"
+  },
+  {
+    "asset": "storagefurniture055",
+    "method": "pipeline",
+    "stage": "opening",
+    "target_angle_deg": 65,
+    "final_angle_deg": 3.569277354339539,
+    "primary_error": "revolute_door lost established opposing grasp contacts",
+    "native_outcome": "unproven"
+  },
+  {
+    "asset": "storagefurniture054",
+    "method": "pipeline",
+    "stage": "opening",
+    "target_angle_deg": 70,
+    "final_angle_deg": 8.045322512040332,
+    "primary_error": "revolute_door lost established opposing grasp contacts",
+    "native_outcome": "unproven"
+  },
+  {
+    "asset": "storagefurniture074",
+    "method": "pipeline",
+    "stage": "opening",
+    "target_angle_deg": 70,
+    "final_angle_deg": 10.661416445296739,
+    "primary_error": "revolute_door lost established opposing grasp contacts",
+    "native_outcome": "unproven"
+  },
+  {
+    "asset": "storagefurniture074",
+    "method": "whole",
+    "stage": "opening",
+    "target_angle_deg": 70,
+    "final_angle_deg": -7.87933049946155e-05,
+    "primary_error": "robot or door moved during full trajectory planning; discard plan",
+    "native_outcome": "unproven"
+  }
+]

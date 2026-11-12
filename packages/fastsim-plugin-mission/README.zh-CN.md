@@ -231,6 +231,23 @@ checkpoint。[v2 集成与原生验收](docs/design/blueprint-v2-acceptance.zh-C
 也可给同一避障 QP 增加另一只手的 EE 位置目标。完成条件是实测门角度。
 参见[门交互 Motion 契约](docs/reference/revolute-door-motion.zh-CN.md)。
 
+单手开门可在 `wholebody_qp` profile 中启用实验选项 `pipelined_execution: true`，
+在当前指令执行期间准备一条新的观测和 QP 候选。只有上一条指令全部执行并确认终点后，
+才提交下一条。该选项不改变 `dt`、插值、碰撞检查或观测新鲜度限制；准备时间长于当前指令段时，
+仍会存在段间等待。默认 `false`，暂不支持另一只手的目标或交接动作。
+平滑强度 `velocity_smoothing_scale` 独立配置，默认保持 `1.0`。
+
+同时设置实验选项 `continuation_horizon_s: 0.1` 可启用有限续行，默认 `0`，上限 `0.1` 秒。
+每段指令附带经过检查的恒速尾段和三个控制间隔的制动尾段；几何约束、目标距离或关节限位
+可能缩短或禁止续行。新候选从旧轨迹接续点的位置和进入速度积分，使用新鲜实测观测，
+不改变 QP `dt` 或平滑权重。要求 SDK 支持 `ControlChunk.continuation_of`：在指定物理时刻
+核对旧指令身份、资源所有权、位置和首段速度，再原子切换，中间不插入 HOLD。
+保证的是接续点的指令参考连续，不代表实测跟踪误差为零或加速度连续。
+晚到或检查失败的候选不会替换旧段；先执行完已检查的制动尾段，再从静止参考和新观测重规划。
+拼接后的整条轨迹使用原有关节空间采样分辨率检查碰撞，运动障碍按观测速度预测，保留原有
+接触权限和距离阈值；这属于采样验证，不是连续碰撞证明。仅支持精确物理时钟、与控制网格
+对齐的 `dt`/续行时间，以及单手保持抓取的开门动作。
+
 全身求解的场景准备通过公开的批量租约接口解析网格资源，并按字节上限分批读取。每个网格仍校验
 身份、字节数与 SHA-256，三角网格保留空腔。成功、校验失败或取消时均释放资源；批量读取不删除
 障碍物，也不增加接触豁免。
@@ -1156,5 +1173,114 @@ python -m build
 已有 settling 仍在租约外以活跃物理执行。有意包含运动柔性体的任务可不使用全局静止
 前置条件，但必须另行验证实测抓持、碰撞、插接与连接保持。手机场景尚未通过生产验收。
 
-状态触发的并行环境行为（例如按按钮后出水）见[通用状态触发模块](docs/reactive-environment.zh-CN.md)。
-生产方安装、模型推理接入与验证范围见[分支交付说明](docs/reactive-deployment.zh-CN.md)。
+### 实验性整段单手开门轨迹
+
+可选配置 `wholebody_qp.config.full_trajectory_posture_weights` 为开门开始时的实测
+关节姿态增加软参考，默认空映射。沿门角弧长使用归一化梯形积分，避免代价随轨迹
+节点数增加。已测试的 G2 配置将 `idx01_body_joint1` 至 `idx05_body_joint5` 分别
+设为 `700.0`，底盘关节不加入此映射。这是独立的姿态保持代价，不是把原有运动
+权重改成700；不锁腰，也不改变抓取、碰撞或1度验收。
+
+姿态修复在 storagefurniture088、refrigerator025 两个开发例子上迭代。之后的20资产
+落地场景、40次配对实验在开始前冻结了两个控制器和物理输入，正式实验期间未调参：
+固定 GitHub `51a07aec` 仅统一1度验收的基线通过8/20，启用姿态代价的版本通过19/20，
+原版通过而新版失败为0。该结果只描述当时的场景及抓取位姿，不保证新位姿或新资产。
+此前成功案例另做了捕获输入的离线重规划回归，并非重新执行那些原生仿真。
+
+`wholebody_qp.config.full_trajectory_duration_s: 20.0` 启用整段规划；默认 `0.0` 关闭。
+`full_trajectory_knots: 61` 指定整条门角路径的节点数。此模式与流水/续行互斥，限于单手保持抓取、无交接的实验。
+接近把手与夹紧是准备动作；从抓稳到指定门角的路径全部求出并检查后，才提交一个连续 `ControlChunk`。
+
+实现位于 `task/motions/full_door_trajectory.py` 和 `_single_door_full_trajectory.py`。
+所有节点的底盘、腰部、手臂关节坐标一起作为变量：以 TCP 沿铰链旋转的六维位姿误差为惩罚项，以全路径一阶/二阶差分为平滑代价，使用稀疏顺序 QP、关节限位和信赖域。
+这借鉴 [TrajOpt 的顺序凸优化思想](https://rll.berkeley.edu/trajopt/doc/sphinx_build/html/)，并非集成 TrajOpt 软件包。
+[TOPP-RA](https://arxiv.org/abs/1707.07239) 可用于后续时间优化；当前实现选择保形插值、全局五次时间律和统一延时，检查离散速度/加速度/jerk，不声称时间最优。
+
+开始与结束的名义速度为零，内部节点没有停顿条件。SDK 仅支持位置线性插值，因此离散差分检查不代表连续时间硬加速度或 jerk 保证。
+所有实际播放区间按物理帧/关节步长细分检查；门板和把手按真实铰链旋转，自碰撞策略和把手接触豁免沿用现有配置。
+全路径节点及中点的原生碰撞距离不等式参与优化。对高度重叠的底盘—运动门板，额外计算原碰撞形状顶点的水平投影凸包分离约束，避免最近三维法向竖直时底盘没有可执行的避让方向。投影包络仅辅助优化，不替换碰撞网格。
+最终仍进行原生三维网格的密集采样检查，不提供连续碰撞证明，也不求解接触力/力矩；水平包络可能偏保守，局部优化也不保证找到所有可行路径。
+迭代上限时仅允许已达到位姿精度且通过完整采样检查的可行解，`optimization_step_converged` 单独报告是否达到优化步长收敛条件，不能据此宣称全局最优。
+
+规划结束后重新获取控制授权，核验机器人、门、场景及已确认的初始控制目标，再连续下发完整主路径。
+末尾先保持原关节驱动终点；实测门角在1°范围内时，额外给最多2秒保持机会。仍不满足验收或保持候选未通过碰撞检查时，可启用局部末端QP；额外末端阶段总预算10秒。主开门路径不重规划。
+完成验收与单手对照执行共用 `single_grasp_acceptance.py`：实测门角误差不超过 **1°**，保持原抓取接触／漂移与轴倾斜判据，终点在原有窄稳定带内持续至少 `max(0.5, 5*dt)` 秒并包含至少3次新鲜观测。重复时间戳不重复计数。整段执行中在线检查抓取，失败时取消并等待控制操作结束。
+
+本功能沿用原Mission接口；默认 `full_trajectory_duration_s: 0.0` 仍走原执行路径，需要显式配置正时长启用整段规划。
+详细接入步骤及依赖兼容处理见下方“接收端 Codex 接入说明”。
+
+
+### 接收端 Codex 接入说明
+
+本节说明应在**同事自己的工作区**执行的修改。本机正在进行实验，不要修改或重启本机测试进程。
+本分支归档物理实验使用的控制器源码；合入主线时已采用下述标准依赖兼容处理。
+
+#### 调用接口与配置
+
+沿用原有 Mission Blueprint、`kind: revolute_door`、机器人绑定、抓取 pose 和 `solver_profile`。
+不需要新的开门 API，但必须在原 `wholebody_qp` 求解器文件的 `config` 下合并以下字段：
+
+```yaml
+full_trajectory_duration_s: 20.0
+full_trajectory_knots: 61
+pipelined_execution: false
+continuation_horizon_s: 0.0
+velocity_smoothing_scale: 1.0
+```
+
+这只是需要合并的字段，不可覆盖原有 `urdf_path`、工具帧、碰撞策略、关节限制等配置。
+时长默认0，表示不启用整段规划；20秒是名义运动时长，不含规划等待和额外末端保持，运动限制也可能使其延长。
+要求单手 `contact.mode: grasp`，无 `secondary_ee`、handoff或外部释放动作。
+资产、场景、机器人模型与抓取参数仍由调用方提供；把手网格表示沿用原场景，本功能不自动修改网格。
+
+#### 本地依赖与标准依赖的差异
+
+物理实验使用 FastSim `0.1.0a55`、Mission `0.1.47`、WholeBodyQP `0.2.2`、SciPy `1.17.0`、OSQP `1.0.5`。
+本机的 WholeBodyQP 0.2.2 源码有未发布改动：增加 `SolverConfig.velocity_smoothing_scale`、在原平滑代价中使用该倍率，并缓存不变旋转矩阵的有效性校验。
+标准0.2.2构造器没有这个新增参数，合入主线的插件默认不传该扩展参数，可使用标准0.2.2；非默认倍率仍需要支持该字段的QP版本。
+默认倍率1不改变原平滑公式，可采用下面的兼容处理；标准依赖未使用本机缓存优化时，墙钟时间不保证与本机统计相同。
+
+#### 主线已采用的兼容处理与接收端验证
+
+1. 检查实际安装的 `fastsim_wholebody_qp.SolverConfig` 签名与包来源，不要只看版本号。
+2. 在本插件以下两处 `SolverConfig(...)` 构造中，保留其他全部参数，将无条件的平滑倍率参数改为“非默认时才传”：
+   - `src/fastsim_plugin_mission/task/unisolver/backends/wholebody_qp/backend.py`
+   - `src/fastsim_plugin_mission/plugin.py` 的开门执行器初始化处。
+
+   将 `velocity_smoothing_scale=config.velocity_smoothing_scale,` 替换为：
+
+   ```python
+   **({"velocity_smoothing_scale": config.velocity_smoothing_scale}
+      if config.velocity_smoothing_scale != 1.0 else {}),
+   ```
+
+   默认1.0使用标准依赖原有的平滑行为。若要使用非默认倍率，应先确认依赖支持该字段；不支持时明确报错，不能静默忽略。
+   若已有与本机一致的扩展QP依赖，可保留本分支当前的参数传递方式。
+
+3. 单手对照与整段模式的门角容差统一为1°。当前实验源码初始化门角检测器时使用共享常量；若接收端还使用双手／handoff模式，并希望保留那些模式原来的0.005 rad容差，请在 `task/motions/door_execution.py` 初始化 `RevoluteMotion` 时按模式分开：
+
+   ```python
+   tolerance=SINGLE_GRASP_ANGLE_TOLERANCE if self.single_grasp_tracking else .005,
+   ```
+
+   该分支只影响非单手模式，不能改变本轮单手实验的1°标准，也不能放宽原稳定窗口。
+
+4. 在接收端环境重新安装插件，再重启**接收端**加载插件的服务／仿真进程：
+
+   ```bash
+   python -m pip install -e './packages/fastsim-plugin-mission[wholebody]'
+   ```
+
+5. 先运行相关测试，再使用接收端的真实资产完成一次从导航、接近、夹紧到开门验收的冒烟测试。
+   测试入口包括 `tests/task/test_full_door_trajectory.py`、`test_full_door_terminal.py`、`test_full_door_feasibility_restoration.py`、`test_single_grasp_acceptance.py`、`test_single_grasp_door.py`，以及 `tests/plugin/test_full_door_terminal_hold.py`、`test_wholebody_geometry.py`、`test_single_door_pipeline.py`。
+   非默认平滑倍率测试需要扩展QP依赖；标准QP环境应验证默认1.0兼容路径，不应把缺少扩展参数误报成整段开门几何失败。
+   完整双手测试还需要安装对应的 `fastsim-kinematics` 可选依赖。
+
+接收端完成后，应记录依赖来源、实际提交SHA、配置与测试结果。若要求完全复现本机性能，需要另外同步对应的WholeBodyQP改动，不能仅凭同名0.2.2版本认定源码一致。
+
+#### 已完成的物理验收范围
+
+最终配对轮包含37个既有配置，两种方法分别运行：原版22/37通过，新版25/37通过；同轮没有原版成功而新版失败的配置。
+此前任一轮原版曾成功的23个资产，本轮新版均通过任务和录像末角检查。
+双方均成功的22组中，从开门节点开始规划到验收结束，仿真耗时逐对降幅中位数9.46%，墙钟耗时逐对降幅中位数7.25%。
+这属于固定资产与机器上的实测，不保证任意资产成功；主路径的一般环境障碍按捕获位置建模，尚不覆盖任意动态环境的未来运动。

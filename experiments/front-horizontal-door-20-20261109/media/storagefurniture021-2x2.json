@@ -1,0 +1,39 @@
+{
+  "asset": "storagefurniture021",
+  "target_angle_deg": 65,
+  "fps": 15,
+  "speed": 1,
+  "width": 1920,
+  "height": 1600,
+  "frames": 830,
+  "duration_s": 55.333333333333336,
+  "layout": [
+    "original overview",
+    "original left wrist",
+    "whole overview",
+    "whole left wrist"
+  ],
+  "grid_rows": [
+    [
+      "original overview",
+      "original left wrist"
+    ],
+    [
+      "whole overview",
+      "whole left wrist"
+    ]
+  ],
+  "alignment": "navigation start per method; first state when navigation never started; full elapsed simulation time preserved",
+  "shorter_run": "holds final saved state, labeled explicitly",
+  "camera_provenance": "overview: original RGB; wrist: native recorded states rendered with camera mounted to left hand base; no physics or algorithm rerun",
+  "file": "media/storagefurniture021-2x2.mp4",
+  "bytes": 11152031,
+  "sha256": "f2844f57ba29aeacda47a2cfc93f4f7d8a6e69753633ff6177e6d768385bc943",
+  "source_clock_audit_passed": true,
+  "maximum_overview_wrist_time_difference_s": [
+    0.06666666666666665,
+    0.0
+  ],
+  "assistant_viewed_middle_and_final_frames": true,
+  "physics_rerun": false
+}

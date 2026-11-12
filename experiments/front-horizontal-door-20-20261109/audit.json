@@ -1,0 +1,103 @@
+{
+  "completed_native_runs": 40,
+  "complete_pairs": 20,
+  "all_approach_and_grasp_nodes_completed": true,
+  "frozen_inputs_checked": 1546,
+  "frozen_inputs_changed": [],
+  "independent_final_recording_angle_audit_passed": true,
+  "matching_pair_conditions_verified": true,
+  "native_runner_tool_exit_code": 143,
+  "native_runner_completion_marker": true,
+  "native_runner_exit_note": "Tool session returned143 after a complete marker and all40 native reports/recordings were present. Independent audit passed all40. No external cleanup files or experiment exclusions/retries. Cause of wrapper exit status was not established.",
+  "native_grasp_orientation": {
+    "observed_runs": 40,
+    "gripper_plane_tilt_deg_min": 0.3392439250896638,
+    "gripper_plane_tilt_deg_max": 0.45933837329736693,
+    "supplementary_visual_check_not_acceptance_gate": true
+  },
+  "video_render_driver_exit": 0,
+  "video_validations_passed": 2,
+  "videos": [
+    {
+      "asset": "storagefurniture063",
+      "target_angle_deg": 60,
+      "fps": 15,
+      "speed": 1,
+      "width": 1920,
+      "height": 1600,
+      "frames": 695,
+      "duration_s": 46.333333333333336,
+      "layout": [
+        "original overview",
+        "original left wrist",
+        "whole overview",
+        "whole left wrist"
+      ],
+      "grid_rows": [
+        [
+          "original overview",
+          "original left wrist"
+        ],
+        [
+          "whole overview",
+          "whole left wrist"
+        ]
+      ],
+      "alignment": "navigation start per method; first state when navigation never started; full elapsed simulation time preserved",
+      "shorter_run": "holds final saved state, labeled explicitly",
+      "camera_provenance": "overview: original RGB; wrist: native recorded states rendered with camera mounted to left hand base; no physics or algorithm rerun",
+      "file": "media/storagefurniture063-2x2.mp4",
+      "bytes": 6714927,
+      "sha256": "6a3db6973d98891f8ee6f8198cf7b078cf695035cead6255cb7f655f9b66a353",
+      "source_clock_audit_passed": true,
+      "maximum_overview_wrist_time_difference_s": [
+        0.0,
+        0.0
+      ],
+      "assistant_viewed_middle_and_final_frames": true,
+      "physics_rerun": false
+    },
+    {
+      "asset": "storagefurniture021",
+      "target_angle_deg": 65,
+      "fps": 15,
+      "speed": 1,
+      "width": 1920,
+      "height": 1600,
+      "frames": 830,
+      "duration_s": 55.333333333333336,
+      "layout": [
+        "original overview",
+        "original left wrist",
+        "whole overview",
+        "whole left wrist"
+      ],
+      "grid_rows": [
+        [
+          "original overview",
+          "original left wrist"
+        ],
+        [
+          "whole overview",
+          "whole left wrist"
+        ]
+      ],
+      "alignment": "navigation start per method; first state when navigation never started; full elapsed simulation time preserved",
+      "shorter_run": "holds final saved state, labeled explicitly",
+      "camera_provenance": "overview: original RGB; wrist: native recorded states rendered with camera mounted to left hand base; no physics or algorithm rerun",
+      "file": "media/storagefurniture021-2x2.mp4",
+      "bytes": 11152031,
+      "sha256": "f2844f57ba29aeacda47a2cfc93f4f7d8a6e69753633ff6177e6d768385bc943",
+      "source_clock_audit_passed": true,
+      "maximum_overview_wrist_time_difference_s": [
+        0.06666666666666665,
+        0.0
+      ],
+      "assistant_viewed_middle_and_final_frames": true,
+      "physics_rerun": false
+    }
+  ],
+  "extension_round_status": "Stopped at user request before any native trial;20 prepared geometry/IK/visual candidates remain local and are excluded from this result set.",
+  "published_at_utc": "2026-11-09T02:44:12.414755+00:00",
+  "human_review": "pending"
+}

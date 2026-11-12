@@ -75,6 +75,7 @@ def test_single_grasp_keeps_full_door_relative_pose_despite_retained_contact_dri
 def test_single_grasp_uses_nominal_lookahead_subject_to_geometry_and_rates(single_grasp):
     backend, execution, observed, _ = single_grasp
     execution.step(observed)
+    assert execution.goal.tolerance == pytest.approx(np.deg2rad(1.))
     tool = backend._robot.pose(execution.motion.ee).translation
     angle = execution._opening_lookahead(observed.hinge_pose, observed.hinge_axis, tool, tool)
     assert angle == pytest.approx(execution.goal.lookahead)
@@ -129,6 +130,7 @@ def test_single_push_keeps_unilateral_point_control_and_alignment_lookahead(sing
     execution._prepared_solver.step = capture
     try:
         execution.step(observed)
+        assert execution.goal.tolerance == pytest.approx(.005)
         assert not problems[-1].frame_targets and len(problems[-1].point_tasks) == 1
         angle = execution._opening_lookahead(observed.hinge_pose, observed.hinge_axis,
                                             np.array([2., 0., 0.]), np.array([2., 0., 0.]))

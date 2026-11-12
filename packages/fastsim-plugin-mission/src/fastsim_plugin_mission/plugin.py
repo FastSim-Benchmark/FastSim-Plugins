@@ -2389,6 +2389,7 @@ class MissionPlugin:
                     aliases.add(motion.hold_axis.object)
                 if isinstance(motion, RevoluteDoorMotion):
                     aliases.add(motion.door.object)
+                    aliases.update(motion.robot_collision_exempt_objects)
                 pose_targets = tuple(motion_pose_targets(motion).values())
                 if isinstance(motion, RevoluteDoorMotion) and motion_pose_target(motion) is not None:
                     pose_targets = (cast(PoseTarget, motion_pose_target(motion)),)
@@ -4426,6 +4427,8 @@ class MissionPlugin:
                     keys.add(f"object:{self._attachment_entity_ids[motion.object]}")
                 if isinstance(motion, RevoluteDoorMotion):
                     keys.add(f"object:{self._pose_entity_ids[motion.door.object]}")
+                    keys.update(f"object:{self._pose_entity_ids[alias]}"
+                                for alias in motion.robot_collision_exempt_objects)
                     release = self._external_door_release(motion)
                     if release is not None:
                         release_target = self._target_for_motion(release)
@@ -6018,6 +6021,7 @@ class MissionPlugin:
         target_entity_id: str,
         door_entity_id: str,
         resources: AsyncExitStack,
+        robot_collision_exempt_entities: tuple[str, ...] = (),
     ) -> PlanningRevalidationLease:
         """Acquire a fresh QP observation before advancing numerical execution."""
         planning, session = self._planning, self._session
@@ -6035,7 +6039,9 @@ class MissionPlugin:
                 try:
                     await capture.prepare(lease)
                     revalidation = await lease.revalidate(
-                        expected_motion_entities=tuple(sorted({target_entity_id, door_entity_id}, key=str.encode)),
+                        expected_motion_entities=tuple(sorted(
+                            {target_entity_id, door_entity_id, *robot_collision_exempt_entities}, key=str.encode,
+                        )),
                         timeout=self._motion_timeout_s,
                     )
                 except PlanningCaptureError as error:
@@ -6116,7 +6122,13 @@ class MissionPlugin:
             )
             self._wholebody_captures[capture_key] = capture
         capture.config = config
-        capture.begin_motion(motion, self._solver_carrier_for(motion.solver_profile, target))
+        collision_exempt_entities = tuple(
+            self._pose_entity_ids[alias] for alias in motion.robot_collision_exempt_objects
+        )
+        capture.begin_motion(
+            motion, self._solver_carrier_for(motion.solver_profile, target),
+            **({"robot_collision_exempt_entities": collision_exempt_entities} if collision_exempt_entities else {}),
+        )
         from fastsim_wholebody_qp import JointMotion, SolverConfig
 
         from .task.motions.door_execution import (
@@ -6147,6 +6159,7 @@ class MissionPlugin:
         release_reference_owner = object()
         secondary_binding = None
         step_budget = max(1, math.ceil(self._motion_timeout_s / config.dt))
+        single_stale_retries = 0
         try:
             for step in range(step_budget + 1):
                 async with AsyncExitStack() as resources:
@@ -6155,6 +6168,8 @@ class MissionPlugin:
                         target_entity_id=target.entity_id,
                         door_entity_id=door_entity,
                         resources=resources,
+                        **({"robot_collision_exempt_entities": collision_exempt_entities}
+                           if collision_exempt_entities else {}),
                     )
                     revalidated_at = time.perf_counter()
                     view = revalidation.validated_at
@@ -6198,6 +6213,8 @@ class MissionPlugin:
                                 capture.robot,
                                 numerical,
                                 SolverConfig(
+                                    **({"velocity_smoothing_scale": config.velocity_smoothing_scale}
+                                       if config.velocity_smoothing_scale != 1.0 else {}),
                                     joint_motion={
                                         key: JointMotion(**dict(value)) for key, value in config.joint_motion.items()
                                     }
@@ -6278,6 +6295,36 @@ class MissionPlugin:
                             secondary_goals=tuple(anchor.compose(goal) for goal in secondary_binding[1]),
                         )
                     assert execution is not None
+                    if config.full_trajectory_duration_s:
+                        from ._single_door_full_trajectory import run_single_door_full_trajectory
+
+                        return await run_single_door_full_trajectory(
+                            self, execution=execution, capture=capture, target=target, motion=motion,
+                            declaration=declaration, config=config, session=session, ordinal=ordinal,
+                            attempt=attempt, initial_revalidation=revalidation, initial_state=state,
+                            initial_resources=resources, step_budget=step_budget,
+                            collision_exempt_entities=collision_exempt_entities,
+                        )
+                    if config.continuation_horizon_s:
+                        from ._single_door_continuation import run_single_door_continuation
+
+                        return await run_single_door_continuation(
+                            self, execution=execution, capture=capture, target=target, motion=motion,
+                            declaration=declaration, config=config, session=session, ordinal=ordinal,
+                            attempt=attempt, initial_revalidation=revalidation, initial_state=state,
+                            initial_resources=resources, step_budget=step_budget,
+                            collision_exempt_entities=collision_exempt_entities,
+                        )
+                    if config.pipelined_execution:
+                        from ._single_door_pipeline import run_single_door_pipeline
+
+                        return await run_single_door_pipeline(
+                            self, execution=execution, capture=capture, target=target, motion=motion,
+                            declaration=declaration, config=config, session=session, ordinal=ordinal,
+                            attempt=attempt, initial_revalidation=revalidation, initial_state=state,
+                            initial_resources=resources, step_budget=step_budget,
+                            collision_exempt_entities=collision_exempt_entities,
+                        )
                     grasp_reference_captured = False
                     if execution.serial_handoff:
                         execution.handoff.swept_obstacle_names = capture.swept_obstacle_names
@@ -6347,6 +6394,8 @@ class MissionPlugin:
                             # this fatal outcome as data until its evidence is sent.
                             return _RejectedDoorPreflight(preflight_error, diagnostics)
 
+                    checkpoint_single = getattr(execution, "_checkpoint_single_command", None)
+                    single_checkpoint = checkpoint_single() if checkpoint_single is not None else None
                     command_started_at = time.perf_counter()
                     command = await self._run_retained_thread(
                         f"wholebody-step:{ordinal}:{step}", advance_door, execution, state,
@@ -6609,6 +6658,36 @@ class MissionPlugin:
                                 raise
                             if step == 0:
                                 raise _WholeBodyStartStale(error) from error
+                            if single_checkpoint is not None and isinstance(error, _UnappliedSealedCaptureStale):
+                                if single_stale_retries == _CAPTURE_STALE_RETRY_LIMIT:
+                                    raise
+                                if (self._session is not session
+                                        or (self._run_id, self._plan_digest) != (view.run_id, view.plan_digest)
+                                        or target.descriptor not in view.targets):
+                                    raise PluginContractError("single door retry lost its Run, plan, session or grant") from error
+                                previous = capture.physical_positions(execution._command_positions(
+                                    single_checkpoint.values["command_q"], state,
+                                ))
+                                applied = self._control_references.positions(
+                                    view.run_id, view.generation, session.session_id, target.entity_id,
+                                )
+                                if any(name not in applied or not math.isclose(
+                                    previous[name], applied[name], rel_tol=0., abs_tol=1e-10,
+                                ) for name in target.joint_ids):
+                                    raise PluginContractError("single door retry lost its acknowledged drive reference") from error
+                                await self._run_retained_thread(
+                                    f"wholebody-discard-unapplied:{ordinal}:{step}",
+                                    execution._restore_single_command, single_checkpoint,
+                                )
+                                single_stale_retries += 1
+                                self._publish("mission.revolute_door.command_discarded", {
+                                    "ordinal": ordinal, "motion": motion.name, "control_steps": step,
+                                    "capture_id": view.capture_id, "sim_tick": view.publication.sim_tick,
+                                    "reason": "unapplied_sealed_capture_stale", "sdk_zero_applied": True,
+                                    "next": "fresh_capture_and_solve", "consecutive_retries": single_stale_retries,
+                                })
+                                entry_deferred = True
+                                break
                             if (not execution.serial_handoff
                                     or not isinstance(error, _UnappliedSealedCaptureStale)
                                     or freshness_attempt == _CAPTURE_STALE_RETRY_LIMIT):
@@ -6858,6 +6937,7 @@ class MissionPlugin:
                         if physical_window is not None:
                             self._control_references.invalidate(chunk)
                         raise PluginContractError("wholebody segment did not complete with a measured observation")
+                    single_stale_retries = 0
                     if physical_window is not None:
                         self._acknowledge_reference_window(
                             execution, session, chunk, result, target=target,
@@ -7049,7 +7129,9 @@ class MissionPlugin:
                                 return admitted
 
                             release_admission = admit_release
-                            release_entities = (target.entity_id, door_entity)
+                            release_entities = tuple(dict.fromkeys(
+                                (target.entity_id, door_entity, *collision_exempt_entities),
+                            ))
                         self._publish("mission.revolute_door.release", {
                             "ordinal": ordinal, "motion": motion.name,
                             "group": release_target.group, "joints": dict(release_increment.joints),
@@ -9816,6 +9898,7 @@ class MissionPlugin:
         *,
         planning_submission: object,
         motion_name: str,
+        on_admitted: Callable[[], None] | None = None,
     ) -> ChunkResult:
         submit_task = asyncio.create_task(session.submit(chunk, planning_submission=planning_submission))
         try:
@@ -9878,6 +9961,8 @@ class MissionPlugin:
                 f"Mission arm authority admission failed: {type(error).__name__}: {error}"
             ) from error
         try:
+            if on_admitted is not None:
+                on_admitted()
             if self._planning_pause is not None:
                 await self._planning_pause.execute(session.session_id, chunk.chunk_id, self._motion_timeout_s)
             result = await submission.wait_result_async(self._motion_timeout_s)

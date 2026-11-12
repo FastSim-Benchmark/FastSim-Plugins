@@ -41,6 +41,23 @@ def secondary_document(position=(0.3, 1, 0), tool_frame="left"):
     }}
 
 
+def test_robot_collision_exempt_objects_roundtrip_and_default():
+    default = decode_motion(document(), "$")
+    assert default.robot_collision_exempt_objects == ()
+    assert "robot_collision_exempt_objects" not in encode_motion(default)
+    motion = decode_motion({**document(), "robot_collision_exempt_objects": ["milk", "phone"]}, "$")
+    assert motion.robot_collision_exempt_objects == ("milk", "phone")
+    assert encode_motion(motion)["robot_collision_exempt_objects"] == ["milk", "phone"]
+    assert decode_motion(encode_motion(motion), "$") == motion
+
+
+@pytest.mark.parametrize("value", [None, "milk", {}, [""], [" milk"], [True], [3], [["milk"]],
+                                   ["milk", "milk"], ["door"], ["robot"]])
+def test_invalid_robot_collision_exempt_objects(value):
+    with pytest.raises(ConfigurationError, match="robot_collision_exempt_objects"):
+        decode_motion({**document(), "robot_collision_exempt_objects": value}, "$")
+
+
 @pytest.mark.parametrize("secondary", [False, True])
 def test_roundtrip_preserves_simple_and_optional_second_ee(secondary):
     value = document()
@@ -290,6 +307,30 @@ def test_measured_completion_stops_without_further_commands(native_backend):
         execution.step(state(0.8, 0.7))
 
 
+def test_zero_applied_single_command_restores_drive_and_velocity_history(native_backend):
+    import numpy as np
+
+    execution = start_door(native_backend, decode_motion(document(), "$.motion"))
+    assert execution._checkpoint_single_command() is None
+    execution.step(state())
+    checkpoint = execution._checkpoint_single_command()
+    original_anchor = execution.ee_in_door.copy()
+    solver = execution.solver
+    execution.step(state(0., .3))
+    assert not np.array_equal(execution.command_q, checkpoint.values["command_q"])
+    assert not np.array_equal(solver.solver.previous, checkpoint.velocity)
+    execution._restore_single_command(checkpoint)
+    assert execution.solver is solver and not execution.closed
+    np.testing.assert_array_equal(execution.command_q, checkpoint.values["command_q"])
+    np.testing.assert_array_equal(solver.solver.previous, checkpoint.velocity)
+    np.testing.assert_array_equal(execution.ee_in_door, original_anchor)
+    assert execution.goal.last_timestamp == checkpoint.values["goal"].last_timestamp
+    with pytest.raises(RuntimeError, match="owner"):
+        execution._restore_single_command(replace(checkpoint, owner=object()))
+    assert not execution.step(state(0., .5)).done
+    execution.close()
+
+
 def test_sequential_executions_reuse_prepared_model_and_osqp(native_backend):
     motion = decode_motion(document(), "$.motion")
     robot, solver = native_backend._robot, native_backend._solver
@@ -313,8 +354,8 @@ def test_sequential_executions_reuse_prepared_model_and_osqp(native_backend):
 
 
 @pytest.mark.parametrize("radius,dt,speed,expected_angle", [
-    (0.2, 0.01, 0.7, 0.0125),
-    (0.1, 0.01, 0.7, 0.0125),
+    (0.2, 0.01, 0.7, 0.03),
+    (0.1, 0.01, 0.7, 0.03),
     (1.0, 0.01, 0.7, 0.007),
     (1.0, 0.002, 0.7, 0.0014),
     (1.0, 0.01, 0.1, 0.001),
@@ -379,6 +420,8 @@ def test_supported_deflection_can_exceed_slow_nominal_lead_within_geometric_cap(
     radius, deflection = .38, .014
     observed = replace(state(), hinge_pose=pin.SE3(np.eye(3), np.array([0., -radius, 0.])))
     execution.step(observed)
+    # Exercise compensation when the caller deliberately slows nominal progress.
+    execution.goal.lookahead = .0125
     reference = np.zeros(3)
     tool = np.array([-radius*math.sin(deflection), radius*(math.cos(deflection)-1), 0.])
     execution.diagnostics.update(single_transverse_error_m=0., inclination_error_rad=0.,
@@ -617,14 +660,14 @@ def test_axis_tracking_rejects_unusable_model_precision(native_backend):
         WholeBodyQPBackend(replace(native_backend.config, alignment_tolerance_rad=math.pi / 2))
 
 
-def test_completion_uses_the_native_internal_tolerance(native_backend):
+def test_single_completion_uses_one_degree_band_and_native_stationary_window(native_backend):
     execution = start_door(native_backend, decode_motion(document(), "$.motion"))
     assert not execution.step(state(angle=0.794)).done
     assert not execution.step(state(angle=0.796, timestamp=0.1)).done
     assert not execution.step(state(angle=0.796, timestamp=0.2)).done
     assert not execution.step(state(angle=0.796, timestamp=0.3)).done
     assert execution.step(state(angle=0.796, timestamp=0.6)).done
-    assert execution.goal.tolerance == 0.005
+    assert execution.goal.tolerance == pytest.approx(math.radians(1.))
 
 
 def test_secondary_selects_nearest_generated_position_and_freezes_it(native_backend):

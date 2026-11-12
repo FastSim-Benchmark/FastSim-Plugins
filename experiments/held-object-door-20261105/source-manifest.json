@@ -1,0 +1,38 @@
+{
+  "simulation_source_base": "28bfaece7f3f040c434702d7b0b6f24ffa2f573d",
+  "destination_branch_base": "4084d7f9bf11ed91edbb61f934ea80837a28fecb",
+  "configuration_sha256": {
+    "run-control30.authored.yaml": "b73ddc3e8363e428e876c19a61663edbd4401efe72a623b7ce5405682aee0e6c",
+    "solvers/door_timing_qp.yaml": "246c59f83b963ff395848cb61a5e147f7071e5e0c492df8921e29f5ae1a0f7bf",
+    "solvers/door_weighted_robot.yaml": "794d579d033b6f7e605f1d6a3bf31897f51659913225d0efb44ef8f0ca168587"
+  },
+  "integration_note": "Only the held-object collision exemption changes were three-way applied to the existing upload branch. Other local unpublished reference-governor/workspace tuning changes were excluded. Two prior 30 Hz simulations used the local trial source; a separate 30 Hz integration run uses the upload branch source recorded here.",
+  "local_trial_source_sha256": {
+    "packages/fastsim-plugin-mission/src/fastsim_plugin_mission/_wholebody_fastsim.py": "b7f44b36cba46c1608299dea35e2eee457f73d0ae4e211e9a7ebb65b3d6b08db",
+    "packages/fastsim-plugin-mission/src/fastsim_plugin_mission/plugin.py": "8cc8615a1d43a92a1ac36ed9808ee7e47001c30112c6e72a8fe81843a9348375",
+    "packages/fastsim-plugin-mission/src/fastsim_plugin_mission/task/motions/codec.py": "4e8bacad461542f07bb5e8d95a1c47937d9b83aa70040c8c0c167818b725c7b6",
+    "packages/fastsim-plugin-mission/src/fastsim_plugin_mission/task/motions/door_execution.py": "c52178e528be9578c70999bd69bb807c3b2941010615931f1661e0634b8a856a",
+    "packages/fastsim-plugin-mission/src/fastsim_plugin_mission/task/motions/grasp_contact.py": "b99bb6b4bce409511f26a918868a5fabef0dcc3c7ff1afe8f22245106c6ce822",
+    "packages/fastsim-plugin-mission/src/fastsim_plugin_mission/task/motions/models.py": "5f93c55b29fed02ce967f31a4d3a78303dcc0b89753a1a153f8c8d77415d111d",
+    "packages/fastsim-plugin-mission/src/fastsim_plugin_mission/task/motions/single_grasp_reference.py": "2282fda65bdb8c4a8fdf441c52142c228f529002f2605607ef60ca3fdf09f307",
+    "packages/fastsim-plugin-mission/src/fastsim_plugin_mission/task/unisolver/backends/wholebody_qp/backend.py": "5f21a8a91c47ee98c3b0c94e4c78fda49f7c88883ca22f630eae013247937a43",
+    "packages/fastsim-plugin-mission/src/fastsim_plugin_mission/task/unisolver/backends/wholebody_qp/config.py": "f39f157e912e5652b0f31d624858bd5462c25f2a889d6df2914f95e47958f6d6"
+  },
+  "upload_branch_source_sha256": {
+    "packages/fastsim-plugin-mission/src/fastsim_plugin_mission/_wholebody_fastsim.py": "b7f44b36cba46c1608299dea35e2eee457f73d0ae4e211e9a7ebb65b3d6b08db",
+    "packages/fastsim-plugin-mission/src/fastsim_plugin_mission/plugin.py": "8f0bd824ee38875070d12fdc318efee458243f65ce9be06673d30321b1863bd4",
+    "packages/fastsim-plugin-mission/src/fastsim_plugin_mission/task/motions/codec.py": "4e8bacad461542f07bb5e8d95a1c47937d9b83aa70040c8c0c167818b725c7b6",
+    "packages/fastsim-plugin-mission/src/fastsim_plugin_mission/task/motions/door_execution.py": "194d6288af33fde1faf318b4dcb96ef396e52a1456fb6e1c13f8f50a0ce09142",
+    "packages/fastsim-plugin-mission/src/fastsim_plugin_mission/task/motions/grasp_contact.py": "eff3765e63645f6c05593ba8bc4ca48884bae3aebeec9dc6ae6efb0579c4a6aa",
+    "packages/fastsim-plugin-mission/src/fastsim_plugin_mission/task/motions/models.py": "5f93c55b29fed02ce967f31a4d3a78303dcc0b89753a1a153f8c8d77415d111d",
+    "packages/fastsim-plugin-mission/src/fastsim_plugin_mission/task/unisolver/backends/wholebody_qp/backend.py": "8175d5844a056ee39dbd8869fd2a8548b34969feace6994f38a40a59b1b3d179",
+    "packages/fastsim-plugin-mission/src/fastsim_plugin_mission/task/unisolver/backends/wholebody_qp/config.py": "be724838da9db3ab794a11677b95844149164156101984480f927e603e64f85e"
+  },
+  "upload_branch_import_verified": "packages/fastsim-plugin-mission/src/fastsim_plugin_mission/plugin.py",
+  "tests": {
+    "command": "python -m pytest packages/fastsim-plugin-mission/tests/task/test_revolute_door_motion.py packages/fastsim-plugin-mission/tests/plugin/test_wholebody_geometry.py packages/fastsim-plugin-mission/tests/plugin/test_revolute_door_pose.py packages/fastsim-plugin-mission/tests/plugin/test_revolute_door_runtime.py -q",
+    "passed": 253,
+    "failed": 14,
+    "failure_cause": "Optional fastsim-kinematics>=0.1.3 distribution not installed (serial-handoff cases)."
+  }
+}

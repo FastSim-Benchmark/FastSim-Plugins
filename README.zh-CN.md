@@ -6,6 +6,8 @@ FastSim Plugins 是 FastSim 官方运行时插件及其版本化扩展接口的�
 `packages/` 下每个目录都是独立的 Python 发行包。仓库根目录用于开发和发布管理，
 应用只需安装实际使用的发行包。
 
+已完成固定版本评测：[20资产开门对照与四宫格视频](experiments/front-horizontal-door-20-20261109/README.md)（原版2/20、当前17/20，统一1°验收，保留全部失败）。
+
 ## 设计边界
 
 FastSim 负责配置编译、Execution Plan Lock、仿真与插件生命周期、观测访问、控制权限、

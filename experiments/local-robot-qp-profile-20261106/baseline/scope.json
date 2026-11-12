@@ -1,0 +1,6 @@
+{
+  "robot": "Our validated robot://type-1c/g2-crsb-op3-e, USD, URDF, joint definitions, solver spheres and collision policy. No peer robot or closure constraints.",
+  "runtime": "Our validated 30Hz, physics60, QP dt0.1 CUDA settings. Headless; terminate after the final open Action. CuRobo interpolation set to 1/30 for 30Hz command-rate compatibility.",
+  "task_inputs_kept": "Peer kitchen/microwave, -60deg target, object-link grasp goal. Own neutral joint posture, positioned at peer task XY/heading with our robot root height.",
+  "tcp_adaptation": "Right grasp target converted between URDF TCP definitions; physical gripper pose preserved."
+}

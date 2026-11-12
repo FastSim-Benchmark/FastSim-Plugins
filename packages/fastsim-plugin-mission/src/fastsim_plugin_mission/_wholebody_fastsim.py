@@ -82,16 +82,40 @@ class WholeBodyCapture:
         self.identity: tuple[str, int, str] | None = None
         self.root: Any = None
         self.swept_obstacle_names: tuple[str, ...] = ()
+        self._door_descendant_guard = None
         self._planar_joints: tuple[str, ...] = ()
         self._planar_mapping: PlanarMapping | None = None
         self._obstacle_window = BaseObstacleWindow()
+        self._robot_collision_exempt_entities: frozenset[str] = frozenset()
 
-    def begin_motion(self, motion: RevoluteDoorMotion, planar_joints: tuple[str, ...]) -> None:
+    def begin_motion(
+        self, motion: RevoluteDoorMotion, planar_joints: tuple[str, ...], *,
+        robot_collision_exempt_entities: tuple[str, ...] = (),
+    ) -> None:
         """Freeze a new numeric base anchor without rebuilding kinematics or geometry."""
+        if len(robot_collision_exempt_entities) != len(motion.robot_collision_exempt_objects):
+            raise PluginContractError("robot collision exemptions require resolved object aliases")
+        if any(not isinstance(entity, str) or not entity or entity != entity.strip()
+               for entity in robot_collision_exempt_entities):
+            raise PluginContractError("robot collision exemptions require exact entity IDs")
+        if {self.robot_entity, self.door_entity} & set(robot_collision_exempt_entities):
+            raise PluginContractError("robot collision exemptions cannot select the robot or door entity")
         self.motion = motion
+        self._robot_collision_exempt_entities = frozenset(robot_collision_exempt_entities)
         self._planar_joints = planar_joints
         self._planar_mapping = None
         self.root = None
+        self._door_descendant_guard = None
+
+    def _validate_robot_collision_exemptions(self, entries: tuple[GeometryCatalogEntry, ...]) -> None:
+        if bool(self.motion.robot_collision_exempt_objects) != bool(self._robot_collision_exempt_entities):
+            raise PluginContractError("robot collision exemptions require resolved object aliases")
+        if not self._robot_collision_exempt_entities:
+            return
+        available = {entry.entity_id for entry in entries}
+        missing = self._robot_collision_exempt_entities - available
+        if missing:
+            raise PluginContractError(f"robot collision exemptions have no collision geometry: {sorted(missing)}")
 
     def solver_positions(self, positions: Mapping[str, float]) -> dict[str, float]:
         if not self._planar_joints:
@@ -127,6 +151,7 @@ class WholeBodyCapture:
         self._contact_link(view)
         if self.motion.handoff is not None:
             self._contact_link(view, self.motion.handoff.push_geometry)
+        self._validate_robot_collision_exemptions(entries)
         if entries == self.entries:
             return
         # Static contact exclusions cannot exempt a moving panel or a whole door.
@@ -327,6 +352,7 @@ class WholeBodyCapture:
         )
         if entries != self.entries:
             raise PluginContractError("wholebody geometry changed during revalidation")
+        self._validate_robot_collision_exemptions(entries)
 
         worlds = {item.frame_id for item in view.frame_catalog.frames if item.kind is FrameKind.WORLD}
         world = _one(list(worlds), "world frame")
@@ -453,6 +479,34 @@ class WholeBodyCapture:
             if extended == swept_links:
                 break
             swept_links = extended
+        if self.config.full_trajectory_duration_s and self.motion.handoff is None:
+            # A passive knob can inherit the door's world motion even though its
+            # mounting joint is revolute. Keep its native geometry in the sweep;
+            # admit the rigid approximation only while relative motion is small.
+            from ._door_descendants import DoorDescendantGuard
+            descendants = set(swept_links)
+            while True:
+                extended = descendants | {item.child_link_id for item in door_art.joints
+                                          if item.parent_link_id in descendants}
+                if extended == descendants:
+                    break
+                descendants = extended
+            collision_links = {entry.link_id for entry in self.entries
+                               if entry.entity_id == self.door_entity}
+            attached = (descendants-swept_links) & collision_links
+            if attached:
+                if self._door_descendant_guard is None:
+                    self._door_descendant_guard = DoorDescendantGuard(self.config)
+                parent = link_states.get(door_link.link_id)
+                for child_id in sorted(attached):
+                    child_state = link_states.get(child_id)
+                    if (parent is None or child_state is None
+                            or parent.twist.frame_id != world or child_state.twist.frame_id != world):
+                        raise PluginContractError('door descendant requires coherent world link states')
+                    self._door_descendant_guard.observe(
+                        child_id, link_pose(door_link.link_id), link_pose(child_id),
+                        parent.twist, child_state.twist)
+                swept_links = descendants
         transforms = view.geometry_transforms
         if transforms is None or self.entries is None:
             raise PluginContractError("wholebody geometry was not prepared")
@@ -498,6 +552,8 @@ class WholeBodyCapture:
                 if entry.geometry_id == self.motion.contact.geometry
                 else self.config.allowed_static_contacts.get(entry.geometry_id, ())
             )
+            if entry.entity_id in self._robot_collision_exempt_entities:
+                allowed = model_frames
             parts = self._obstacle_parts(
                 entry, world_pose, model_from_world, linear, angular, frozenset(allowed),
                 None if full_scene or entry.geometry_id in {

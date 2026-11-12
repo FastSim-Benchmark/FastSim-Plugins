@@ -1,0 +1,194 @@
+schema: fastsim-robot/2
+id: g2-crsb-op3-e
+reference_link: mobile_base_link
+urdf: /home/ubuntu/desktop/robot-assets-oss-20261019/g2_crsb_op3_e/assets/urdf/g2_crsB_op3_e.urdf
+urdf_sha256: 9a34473e0349e6cbab611b25c9b7983a8510b526060f7c451268ef9d1b93f855
+joints:
+  joint_mobile_forward:
+    default: 0.0
+    weight: 2.0
+  joint_mobile_side:
+    default: 0.0
+    weight: 2.0
+  joint_mobile_yaw:
+    default: 0.0
+    weight: 2.0
+  idx01_body_joint1:
+    default: 0.0
+    weight: 7.0
+  idx02_body_joint2:
+    default: 0.0
+    weight: 7.0
+  idx03_body_joint3:
+    default: 0.0
+    weight: 7.0
+  idx04_body_joint4:
+    default: 0.0
+    weight: 7.0
+  idx05_body_joint5:
+    default: 0.0
+    weight: 7.0
+  idx11_head_joint1:
+    default: 0.0
+    weight: 1.0
+  idx12_head_joint2:
+    default: 0.0
+    weight: 1.0
+  idx13_head_joint3:
+    default: 0.417308224
+    weight: 1.0
+  idx21_arm_l_joint1:
+    default: 1.8652406834212543
+    weight: 1.0
+  idx22_arm_l_joint2:
+    default: -1.3446016860560523
+    weight: 1.0
+  idx23_arm_l_joint3:
+    default: -1.5336720557127748
+    weight: 1.0
+  idx24_arm_l_joint4:
+    default: -2.0853780088487066
+    weight: 1.0
+  idx25_arm_l_joint5:
+    default: 2.9321736598404313
+    weight: 1.0
+  idx26_arm_l_joint6:
+    default: -0.20095478424065755
+    weight: 1.0
+  idx27_arm_l_joint7:
+    default: -0.1453020172095987
+    weight: 1.0
+  idx61_arm_r_joint1:
+    default: -1.8652430415747527
+    weight: 1.0
+  idx62_arm_r_joint2:
+    default: -1.3445868469727493
+    weight: 1.0
+  idx63_arm_r_joint3:
+    default: 1.5336514473436358
+    weight: 1.0
+  idx64_arm_r_joint4:
+    default: -2.085378008788019
+    weight: 1.0
+  idx65_arm_r_joint5:
+    default: -2.9321736598404313
+    weight: 1.0
+  idx66_arm_r_joint6:
+    default: -0.20094755378137755
+    weight: 1.0
+  idx67_arm_r_joint7:
+    default: 0.14531460098567148
+    weight: 1.0
+  op3_e_joint1:
+    default: 0.0
+    weight: 1.0
+  op3_e_joint12:
+    default: 0.0
+    weight: 1.0
+  op3_e_joint22:
+    default: 0.0
+    weight: 1.0
+  op3_e_joint14:
+    default: 0.0
+    weight: 1.0
+  op3_e_joint16:
+    default: 0.0
+    weight: 1.0
+  op3_e_joint24:
+    default: 0.0
+    weight: 1.0
+  op3_e_joint26:
+    default: 0.0
+    weight: 1.0
+  op3_e_joint17:
+    default: 0.0
+    weight: 1.0
+  op3_e_joint27:
+    default: 0.0
+    weight: 1.0
+  op3_e_r_joint1:
+    default: 0.0
+    weight: 1.0
+  op3_e_r_joint12:
+    default: 0.0
+    weight: 1.0
+  op3_e_r_joint22:
+    default: 0.0
+    weight: 1.0
+  op3_e_r_joint14:
+    default: 0.0
+    weight: 1.0
+  op3_e_r_joint16:
+    default: 0.0
+    weight: 1.0
+  op3_e_r_joint24:
+    default: 0.0
+    weight: 1.0
+  op3_e_r_joint26:
+    default: 0.0
+    weight: 1.0
+  op3_e_r_joint17:
+    default: 0.0
+    weight: 1.0
+  op3_e_r_joint27:
+    default: 0.0
+    weight: 1.0
+fixed_joints:
+- base_x_joint
+- idx20_arm_base_joint
+- idx10_head_base_joint
+- idx100_chassis_base_joint
+- idx111_chassis_lwheel_front_joint1
+- idx112_chassis_lwheel_front_joint2
+- idx131_chassis_rwheel_front_joint1
+- idx132_chassis_rwheel_front_joint2
+- idx141_chassis_rwheel_rear_joint1
+- idx142_chassis_rwheel_rear_joint2
+- idx121_chassis_lwheel_rear_joint1
+- idx122_chassis_lwheel_rear_joint2
+- arm_l_end_joint
+- arm_r_end_joint
+- flange_camera_l_optical_joint
+- op3_e_joint13
+- op3_e_joint23
+- op3_e_joint15
+- op3_e_joint25
+- op3_e_joint18
+- op3_e_joint28
+- flange_camera_r_optical_joint
+- op3_e_r_joint13
+- op3_e_r_joint23
+- op3_e_r_joint15
+- op3_e_r_joint25
+- op3_e_r_joint18
+- op3_e_r_joint28
+- g02_wrist_flange_joint
+- flange_op3_joint
+- g02_right_wrist_flange_joint
+- right_flange_op3_joint
+- left_gripper_center_joint
+- right_gripper_center_joint
+mimic_joints: {}
+effectors:
+  left_handle:
+    frame: left_gripper_center
+    contact_frames:
+    - op3_e_link16
+    - op3_e_link17
+    - op3_e_link26
+    - op3_e_link27
+    open_joints:
+      op3_e_joint1: 0.0
+  right_inside:
+    frame: right_gripper_center
+    contact_frames:
+    - op3_e_r_link12
+    - op3_e_r_link14
+    - op3_e_r_link15
+    - op3_e_r_link16
+    - op3_e_r_link17
+    - op3_e_r_link22
+    - op3_e_r_link24
+    - op3_e_r_link25
+    - op3_e_r_link26
+    - op3_e_r_link27

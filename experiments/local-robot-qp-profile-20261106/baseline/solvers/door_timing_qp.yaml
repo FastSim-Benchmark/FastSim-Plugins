@@ -1,0 +1,522 @@
+schema: fastsim-solver/1
+backend: wholebody_qp
+config:
+  dt: 0.1
+  geometry_backend: cuda
+  max_iterations: 10000
+  excluded_frame_pairs:
+  - - mobile_base_link
+    - body_link1
+  - - mobile_base_link
+    - body_link2
+  - - body_link1
+    - body_link2
+  - - body_link1
+    - body_link3
+  - - body_link1
+    - body_link4
+  - - body_link1
+    - body_link5
+  - - body_link2
+    - body_link3
+  - - body_link2
+    - body_link4
+  - - body_link2
+    - body_link5
+  - - body_link3
+    - body_link4
+  - - body_link3
+    - body_link5
+  - - body_link4
+    - body_link5
+  - - body_link5
+    - head_link3
+  - - body_link5
+    - arm_l_link1
+  - - body_link5
+    - arm_l_link2
+  - - body_link5
+    - arm_r_link1
+  - - body_link5
+    - arm_r_link2
+  - - arm_l_link1
+    - arm_l_link2
+  - - arm_l_link2
+    - arm_l_link3
+  - - arm_l_link3
+    - arm_l_link4
+  - - arm_l_link4
+    - arm_l_link5
+  - - arm_l_link5
+    - arm_l_link6
+  - - arm_l_link5
+    - arm_l_link7
+  - - arm_l_link6
+    - arm_l_link7
+  - - arm_r_link1
+    - arm_r_link2
+  - - arm_r_link2
+    - arm_r_link3
+  - - arm_r_link3
+    - arm_r_link4
+  - - arm_r_link4
+    - arm_r_link5
+  - - arm_r_link5
+    - arm_r_link6
+  - - arm_r_link5
+    - arm_r_link7
+  - - arm_r_link6
+    - arm_r_link7
+  - - arm_l_link7
+    - flange_link
+  - - arm_l_link7
+    - op3_e_base_link
+  - - flange_link
+    - op3_e_base_link
+  - - op3_e_base_link
+    - op3_e_link14
+  - - op3_e_base_link
+    - op3_e_link17
+  - - op3_e_base_link
+    - op3_e_link24
+  - - op3_e_base_link
+    - op3_e_link27
+  - - op3_e_link14
+    - op3_e_link15
+  - - op3_e_link14
+    - op3_e_link16
+  - - op3_e_link14
+    - op3_e_link17
+  - - op3_e_link15
+    - op3_e_link16
+  - - op3_e_link15
+    - op3_e_link17
+  - - op3_e_link16
+    - op3_e_link17
+  - - op3_e_link24
+    - op3_e_link25
+  - - op3_e_link24
+    - op3_e_link26
+  - - op3_e_link24
+    - op3_e_link27
+  - - op3_e_link25
+    - op3_e_link26
+  - - op3_e_link25
+    - op3_e_link27
+  - - op3_e_link26
+    - op3_e_link27
+  - - arm_r_link7
+    - flange_r_link
+  - - arm_r_link7
+    - op3_e_r_base_link
+  - - flange_r_link
+    - op3_e_r_base_link
+  - - op3_e_r_base_link
+    - op3_e_r_link14
+  - - op3_e_r_base_link
+    - op3_e_r_link17
+  - - op3_e_r_base_link
+    - op3_e_r_link24
+  - - op3_e_r_base_link
+    - op3_e_r_link27
+  - - op3_e_r_link14
+    - op3_e_r_link15
+  - - op3_e_r_link14
+    - op3_e_r_link16
+  - - op3_e_r_link14
+    - op3_e_r_link17
+  - - op3_e_r_link15
+    - op3_e_r_link16
+  - - op3_e_r_link15
+    - op3_e_r_link17
+  - - op3_e_r_link16
+    - op3_e_r_link17
+  - - op3_e_r_link24
+    - op3_e_r_link25
+  - - op3_e_r_link24
+    - op3_e_r_link26
+  - - op3_e_r_link24
+    - op3_e_r_link27
+  - - op3_e_r_link25
+    - op3_e_r_link26
+  - - op3_e_r_link25
+    - op3_e_r_link27
+  - - op3_e_r_link26
+    - op3_e_r_link27
+  - - body_link1
+    - body_link1
+  - - body_link4
+    - body_link4
+  - - base_link
+    - base_x_link
+  - - base_x_link
+    - base_y_link
+  - - base_y_link
+    - base_yaw_link
+  - - base_yaw_link
+    - mobile_base_link
+  - - body_link5
+    - arm_base_link
+  - - body_link5
+    - head_base_link
+  - - body_link5
+    - head_link1
+  - - head_link1
+    - head_link2
+  - - head_link2
+    - head_link3
+  - - mobile_base_link
+    - chassis_link
+  - - chassis_link
+    - chassis_lwheel_front_link1
+  - - chassis_lwheel_front_link1
+    - chassis_lwheel_front_link2
+  - - chassis_link
+    - chassis_rwheel_front_link1
+  - - chassis_rwheel_front_link1
+    - chassis_rwheel_front_link2
+  - - chassis_link
+    - chassis_rwheel_rear_link1
+  - - chassis_rwheel_rear_link1
+    - chassis_rwheel_rear_link2
+  - - chassis_link
+    - chassis_lwheel_rear_link1
+  - - chassis_lwheel_rear_link1
+    - chassis_lwheel_rear_link2
+  - - arm_base_link
+    - arm_l_link1
+  - - arm_l_link7
+    - arm_l_end_link
+  - - arm_base_link
+    - arm_r_link1
+  - - arm_r_link7
+    - arm_r_end_link
+  - - flange_link
+    - camera_l_optical_frame
+  - - op3_e_base_link
+    - op3_e_link1
+  - - op3_e_link1
+    - op3_e_link12
+  - - op3_e_link12
+    - op3_e_link13
+  - - op3_e_link1
+    - op3_e_link22
+  - - op3_e_link22
+    - op3_e_link23
+  - - op3_e_link17
+    - op3_e_link18
+  - - op3_e_link27
+    - op3_e_link28
+  - - flange_r_link
+    - camera_r_optical_frame
+  - - op3_e_r_base_link
+    - op3_e_r_link1
+  - - op3_e_r_link1
+    - op3_e_r_link12
+  - - op3_e_r_link12
+    - op3_e_r_link13
+  - - op3_e_r_link1
+    - op3_e_r_link22
+  - - op3_e_r_link22
+    - op3_e_r_link23
+  - - op3_e_r_link17
+    - op3_e_r_link18
+  - - op3_e_r_link27
+    - op3_e_r_link28
+  - - arm_l_end_link
+    - flange_link
+  - - arm_r_end_link
+    - flange_r_link
+  - - op3_e_base_link
+    - left_gripper_center
+  - - op3_e_r_base_link
+    - right_gripper_center
+  - - op3_e_base_link
+    - op3_e_link12
+  - - op3_e_base_link
+    - op3_e_link15
+  - - op3_e_base_link
+    - op3_e_link16
+  - - op3_e_base_link
+    - op3_e_link22
+  - - op3_e_base_link
+    - op3_e_link25
+  - - op3_e_base_link
+    - op3_e_link26
+  - - op3_e_link1
+    - op3_e_link14
+  - - op3_e_link1
+    - op3_e_link15
+  - - op3_e_link1
+    - op3_e_link16
+  - - op3_e_link1
+    - op3_e_link17
+  - - op3_e_link1
+    - op3_e_link24
+  - - op3_e_link1
+    - op3_e_link25
+  - - op3_e_link1
+    - op3_e_link26
+  - - op3_e_link1
+    - op3_e_link27
+  - - op3_e_link12
+    - op3_e_link14
+  - - op3_e_link12
+    - op3_e_link15
+  - - op3_e_link12
+    - op3_e_link16
+  - - op3_e_link12
+    - op3_e_link17
+  - - op3_e_link12
+    - op3_e_link22
+  - - op3_e_link12
+    - op3_e_link24
+  - - op3_e_link12
+    - op3_e_link25
+  - - op3_e_link12
+    - op3_e_link26
+  - - op3_e_link12
+    - op3_e_link27
+  - - op3_e_link14
+    - op3_e_link22
+  - - op3_e_link14
+    - op3_e_link24
+  - - op3_e_link14
+    - op3_e_link25
+  - - op3_e_link14
+    - op3_e_link26
+  - - op3_e_link14
+    - op3_e_link27
+  - - op3_e_link15
+    - op3_e_link22
+  - - op3_e_link15
+    - op3_e_link24
+  - - op3_e_link15
+    - op3_e_link25
+  - - op3_e_link15
+    - op3_e_link26
+  - - op3_e_link15
+    - op3_e_link27
+  - - op3_e_link16
+    - op3_e_link22
+  - - op3_e_link16
+    - op3_e_link24
+  - - op3_e_link16
+    - op3_e_link25
+  - - op3_e_link16
+    - op3_e_link27
+  - - op3_e_link17
+    - op3_e_link22
+  - - op3_e_link17
+    - op3_e_link24
+  - - op3_e_link17
+    - op3_e_link25
+  - - op3_e_link17
+    - op3_e_link26
+  - - op3_e_link17
+    - op3_e_link27
+  - - op3_e_link22
+    - op3_e_link24
+  - - op3_e_link22
+    - op3_e_link25
+  - - op3_e_link22
+    - op3_e_link26
+  - - op3_e_link22
+    - op3_e_link27
+  - - op3_e_r_base_link
+    - op3_e_r_link12
+  - - op3_e_r_base_link
+    - op3_e_r_link15
+  - - op3_e_r_base_link
+    - op3_e_r_link16
+  - - op3_e_r_base_link
+    - op3_e_r_link22
+  - - op3_e_r_base_link
+    - op3_e_r_link25
+  - - op3_e_r_base_link
+    - op3_e_r_link26
+  - - op3_e_r_link1
+    - op3_e_r_link14
+  - - op3_e_r_link1
+    - op3_e_r_link15
+  - - op3_e_r_link1
+    - op3_e_r_link16
+  - - op3_e_r_link1
+    - op3_e_r_link17
+  - - op3_e_r_link1
+    - op3_e_r_link24
+  - - op3_e_r_link1
+    - op3_e_r_link25
+  - - op3_e_r_link1
+    - op3_e_r_link26
+  - - op3_e_r_link1
+    - op3_e_r_link27
+  - - op3_e_r_link12
+    - op3_e_r_link14
+  - - op3_e_r_link12
+    - op3_e_r_link15
+  - - op3_e_r_link12
+    - op3_e_r_link16
+  - - op3_e_r_link12
+    - op3_e_r_link17
+  - - op3_e_r_link12
+    - op3_e_r_link22
+  - - op3_e_r_link12
+    - op3_e_r_link24
+  - - op3_e_r_link12
+    - op3_e_r_link25
+  - - op3_e_r_link12
+    - op3_e_r_link26
+  - - op3_e_r_link12
+    - op3_e_r_link27
+  - - op3_e_r_link14
+    - op3_e_r_link22
+  - - op3_e_r_link14
+    - op3_e_r_link24
+  - - op3_e_r_link14
+    - op3_e_r_link25
+  - - op3_e_r_link14
+    - op3_e_r_link26
+  - - op3_e_r_link14
+    - op3_e_r_link27
+  - - op3_e_r_link15
+    - op3_e_r_link22
+  - - op3_e_r_link15
+    - op3_e_r_link24
+  - - op3_e_r_link15
+    - op3_e_r_link25
+  - - op3_e_r_link15
+    - op3_e_r_link26
+  - - op3_e_r_link15
+    - op3_e_r_link27
+  - - op3_e_r_link16
+    - op3_e_r_link22
+  - - op3_e_r_link16
+    - op3_e_r_link24
+  - - op3_e_r_link16
+    - op3_e_r_link25
+  - - op3_e_r_link16
+    - op3_e_r_link27
+  - - op3_e_r_link17
+    - op3_e_r_link22
+  - - op3_e_r_link17
+    - op3_e_r_link24
+  - - op3_e_r_link17
+    - op3_e_r_link25
+  - - op3_e_r_link17
+    - op3_e_r_link26
+  - - op3_e_r_link17
+    - op3_e_r_link27
+  - - op3_e_r_link22
+    - op3_e_r_link24
+  - - op3_e_r_link22
+    - op3_e_r_link25
+  - - op3_e_r_link22
+    - op3_e_r_link26
+  - - op3_e_r_link22
+    - op3_e_r_link27
+  - - arm_l_link6
+    - flange_link
+  - - arm_l_link6
+    - op3_e_base_link
+  - - arm_l_link7
+    - op3_e_link1
+  - - arm_l_link7
+    - op3_e_link14
+  - - arm_l_link7
+    - op3_e_link15
+  - - arm_l_link7
+    - op3_e_link24
+  - - arm_l_link7
+    - op3_e_link25
+  - - arm_l_link7
+    - op3_e_link17
+  - - arm_l_link7
+    - op3_e_link27
+  - - arm_r_link6
+    - flange_r_link
+  - - arm_r_link6
+    - op3_e_r_base_link
+  - - arm_r_link7
+    - op3_e_r_link1
+  - - arm_r_link7
+    - op3_e_r_link14
+  - - arm_r_link7
+    - op3_e_r_link15
+  - - arm_r_link7
+    - op3_e_r_link24
+  - - arm_r_link7
+    - op3_e_r_link25
+  - - arm_r_link7
+    - op3_e_r_link17
+  - - arm_r_link7
+    - op3_e_r_link27
+  - - flange_link
+    - op3_e_link1
+  - - flange_link
+    - op3_e_link14
+  - - flange_link
+    - op3_e_link15
+  - - flange_link
+    - op3_e_link24
+  - - flange_link
+    - op3_e_link25
+  - - flange_link
+    - op3_e_link17
+  - - flange_link
+    - op3_e_link27
+  - - flange_r_link
+    - op3_e_r_link1
+  - - flange_r_link
+    - op3_e_r_link14
+  - - flange_r_link
+    - op3_e_r_link15
+  - - flange_r_link
+    - op3_e_r_link24
+  - - flange_r_link
+    - op3_e_r_link25
+  - - flange_r_link
+    - op3_e_r_link17
+  - - flange_r_link
+    - op3_e_r_link27
+  - - arm_l_link5
+    - flange_link
+  - - arm_l_link5
+    - op3_e_base_link
+  - - arm_l_link7
+    - op3_e_link12
+  - - arm_l_link7
+    - op3_e_link22
+  - - arm_l_link7
+    - op3_e_link16
+  - - arm_l_link7
+    - op3_e_link26
+  - - arm_r_link5
+    - flange_r_link
+  - - arm_r_link5
+    - op3_e_r_base_link
+  - - arm_r_link7
+    - op3_e_r_link12
+  - - arm_r_link7
+    - op3_e_r_link22
+  - - arm_r_link7
+    - op3_e_r_link16
+  - - arm_r_link7
+    - op3_e_r_link26
+  - - flange_link
+    - op3_e_link12
+  - - flange_link
+    - op3_e_link22
+  - - flange_link
+    - op3_e_link16
+  - - flange_link
+    - op3_e_link26
+  - - flange_r_link
+    - op3_e_r_link12
+  - - flange_r_link
+    - op3_e_r_link22
+  - - flange_r_link
+    - op3_e_r_link16
+  - - flange_r_link
+    - op3_e_r_link26
+  safe_distance: 0.002
