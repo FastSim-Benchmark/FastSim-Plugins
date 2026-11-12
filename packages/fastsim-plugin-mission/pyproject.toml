@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fastsim-plugin-mission"
-version = "0.1.48"
+version = "0.1.49"
 description = "FastSim Mission Task execution plugin"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
@@ -41,7 +41,6 @@ fastsim-mission-finalize-online = "fastsim_plugin_mission.evaluation.online_fina
 [project.entry-points."fastsim.plugins"]
 "fastsim.mission" = "fastsim_plugin_mission.factory:plugin_factory"
 "fastsim.mission-evaluation" = "fastsim_plugin_mission.factory:evaluation_plugin_factory"
-"fastsim.reactive-environment" = "fastsim_plugin_mission.reactive.plugin:plugin_factory"
 "fastsim.button-fluid-environment" = "fastsim_plugin_mission.evaluation.button_fluid_effect:plugin_factory"
 
 [project.entry-points."fastsim.model_adapters"]

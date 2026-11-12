@@ -1,0 +1,236 @@
+"""Explicit evaluation activation, separate from authored control serialization.
+
+Unversioned frozen specifications retain their existing behavior. New relations
+must be declared; task names, topological list order and successful-looking
+images never imply a stage, alternative branch or a completed physical action.
+"""
+from copy import deepcopy
+import heapq
+import math
+
+SCHEMA = "mission-evaluation-relations/1"
+_TOP = {"schema", "activations", "unordered_object_groups"}
+_GATE = {"all_of", "any_of", "payload_grasp", "require_reentry"}
+
+
+def _ids(value, field, atoms, *, allow_empty=True):
+    if (not isinstance(value, list) or not allow_empty and not value
+            or any(type(x) is not str or x not in atoms for x in value)
+            or len(set(value)) != len(value)):
+        raise ValueError("Invalid evaluation relationship " + field)
+    return list(value)
+
+
+def _normalize(spec, config):
+    if not isinstance(config, dict) or set(config) - _TOP or config.get("schema") != SCHEMA:
+        raise ValueError("Unsupported evaluation relationships contract")
+    atoms = {a["id"]: a for a in spec["atoms"]}
+    if len(atoms) != len(spec["atoms"]):
+        raise ValueError("Duplicate evaluation relationship atom")
+    authored = config.get("activations", {})
+    if not isinstance(authored, dict) or set(authored) - set(atoms):
+        raise ValueError("Evaluation activation references an unknown atom")
+    gates = {}
+    for key, atom in atoms.items():
+        gate = authored.get(key, {"all_of": atom.get("after", [])})
+        if not isinstance(gate, dict) or set(gate) - _GATE:
+            raise ValueError("Unknown evaluation activation field: " + key)
+        normalized = {"all_of": _ids(gate.get("all_of", []), key, atoms)}
+        if "any_of" in gate:
+            normalized["any_of"] = _ids(gate["any_of"], key, atoms, allow_empty=False)
+        if "payload_grasp" in gate:
+            payload = gate["payload_grasp"]
+            if (atom["kind"] != "navigation" or type(payload) is not str or payload not in atoms
+                    or atoms[payload]["kind"] != "grasp"
+                    or atom.get("robot_entity_id") != atoms[payload].get("robot_entity_id")):
+                raise ValueError("Navigation payload must bind a grasp of the same robot: " + key)
+            normalized["payload_grasp"] = payload
+        if "require_reentry" in gate:
+            if atom["kind"] != "navigation" or type(gate["require_reentry"]) is not bool:
+                raise ValueError("Navigation reentry policy requires a boolean: " + key)
+            normalized["require_reentry"] = gate["require_reentry"]
+        gates[key] = normalized
+    groups = config.get("unordered_object_groups", [])
+    if not isinstance(groups, list):
+        raise ValueError("unordered_object_groups must be a list")
+    admitted, members = [], set()
+    for group in groups:
+        group = _ids(group, "unordered_object_groups", atoms, allow_empty=False)
+        objects = [atoms[k].get("object_entity_id") for k in group]
+        if (len(group) < 2 or members.intersection(group)
+                or any(atoms[k]["kind"] != "grasp" for k in group)
+                or None in objects or len(set(objects)) != len(objects)):
+            raise ValueError("Unordered groups require distinct object grasps")
+        # Repeated use of one object needs its own activation epochs. Do not
+        # silently erase that protection when relaxing different-object order.
+        if any(sum(a["kind"] == "grasp" and a.get("object_entity_id") == obj
+                   for a in atoms.values()) != 1 for obj in objects):
+            raise ValueError("Repeated object grasps need explicit activation epochs")
+        members.update(group)
+        admitted.append(group)
+    dependencies = {}
+    for key, gate in gates.items():
+        dependencies[key] = set(gate["all_of"]) | set(gate.get("any_of", []))
+        if gate.get("payload_grasp"):
+            dependencies[key].add(gate["payload_grasp"])
+        if key in dependencies[key]:
+            raise ValueError("Evaluation relationship self-dependency: " + key)
+    following = {k: [] for k in atoms}
+    degree = {k: len(v) for k, v in dependencies.items()}
+    for key, deps in dependencies.items():
+        for dep in deps:
+            following[dep].append(key)
+    rank = {k: i for i, k in enumerate(atoms)}
+    ready = [(rank[k], k) for k in atoms if degree[k] == 0]
+    heapq.heapify(ready)
+    order = []
+    while ready:
+        _, key = heapq.heappop(ready)
+        order.append(key)
+        for target in following[key]:
+            degree[target] -= 1
+            if not degree[target]:
+                heapq.heappush(ready, (rank[target], target))
+    if len(order) != len(atoms):
+        raise ValueError("Cyclic evaluation activation requires explicit bounded epochs")
+    return dict(schema=SCHEMA, activations=gates, unordered_object_groups=admitted), order
+
+
+def bind_relationships(spec, config):
+    """Compile an explicitly authored relation graph without mutating its input."""
+    result = deepcopy(spec)
+    contract, order = _normalize(result, config)
+    atoms = {a["id"]: a for a in result["atoms"]}
+    source_bindings = []
+    for key in config.get("activations", {}):
+        if "after" in atoms[key]:
+            source_bindings.append(dict(atomic_id=key, source_after=atoms[key].pop("after"),
+                                        activation=deepcopy(contract["activations"][key])))
+    for group in contract["unordered_object_groups"]:
+        for key in group:
+            grasp = atoms[key]
+            attempt = grasp.pop("gripper_attempt", None)
+            if attempt:
+                source_bindings.append(dict(atomic_id=key, source_gripper_attempt=deepcopy(attempt)))
+                grasp["gripper_calibration"] = deepcopy(attempt)
+                grasp["gripper_calibration"].pop("ordinal", None)
+            # Object identity and source manipulator ownership determine the
+            # placement association, never the global nth jaw closure.
+            for place in atoms.values():
+                if (place["kind"] == "place"
+                        and all(place.get(k) == grasp.get(k) for k in
+                                ("object_entity_id", "robot_entity_id", "gripper_owner_link", "ee_frame"))):
+                    calibration = place.pop("gripper_attempt", None)
+                    if calibration and "close_position_m" in calibration:
+                        place["release_close_position_m"] = calibration["close_position_m"]
+    from .placement_policy import compile_bindings
+    compile_bindings(result["atoms"])
+    result["relationships"] = contract
+    result["evaluation_order"] = order
+    result["relationship_source_bindings"] = source_bindings
+    return result
+
+
+def validate_relationships(spec):
+    """Admit a frozen versioned graph; never silently accept an ignored field."""
+    if "relationships" not in spec:
+        if any("after_any" in atom for atom in spec["atoms"]):
+            raise ValueError("after_any is not an admitted unversioned relationship")
+        _normalize(spec, {"schema": SCHEMA})  # Validate references without changing legacy behavior.
+        return None
+    contract, order = _normalize(spec, spec["relationships"])
+    if contract != spec["relationships"] or order != spec.get("evaluation_order"):
+        raise ValueError("Frozen evaluation relationship graph/order is inconsistent")
+    atoms = {a["id"]: a for a in spec["atoms"]}
+    for group in contract["unordered_object_groups"]:
+        if any("gripper_attempt" in atoms[key] for key in group):
+            raise ValueError("Unordered object group retains a global close ordinal")
+    return contract
+
+
+class RelationshipGate:
+    """Activation admission from same-run evidence, not a robot scheduler."""
+    def __init__(self, spec):
+        self.contract = validate_relationships(spec)
+        self.order = spec.get("evaluation_order") if self.contract else None
+        self.arrivals = {}
+
+    def inactive_action(self, state, final, complete):
+        """Not yet activated is not missing physical evidence or success."""
+        if self.contract is None or state.get("relationship_activated") or state["completion"] is not None:
+            return None
+        atom = state["atom"]
+        valid = not state["errors"] and (not final or complete)
+        rule = {"activation": deepcopy(self.contract["activations"][atom["id"]])}
+        if atom["kind"] == "navigation":
+            rule.update({k: atom[k] for k in ("position_tolerance_m", "hold_s")})
+            rule["heading_required"] = atom.get("heading_required", True)
+        return dict(id=atom["id"], kind=atom["kind"], label=atom.get("label", atom["id"]),
+                    source_nodes=atom.get("source_nodes", []), source_pointer=atom.get("source_pointer"),
+                    object_entity_id=atom.get("object_entity_id"),
+                    status=("unknown" if not valid else "failed" if final else "pending"),
+                    score=(0.0 if final and valid else None),
+                    success=(False if final and valid else None), success_indicator=(0 if final and valid else None),
+                    validity="valid" if valid else "invalid", rule=rule,
+                    metrics=dict(passed=False, state="waiting_for_activation"),
+                    evidence_errors=sorted(state["errors"]),
+                    reason=state.get("relationship_block_reason", "awaiting_evaluation_stage"))
+
+    def ready(self, evaluator, state, snapshot):
+        if self.contract is None:
+            return True
+        atom = state["atom"]
+        gate = self.contract["activations"][atom["id"]]
+        states = evaluator.states
+        complete = lambda k: states[k]["completion"] is not None
+        ready = all(complete(k) for k in gate["all_of"])
+        ready = ready and (not gate.get("any_of") or any(complete(k) for k in gate["any_of"]))
+        reason = "awaiting_evaluation_stage"
+        payload = gate.get("payload_grasp")
+        if ready and payload:
+            from .grasp_motion import _relative, _rotation_distance
+            grasp = states[payload]
+            detector = grasp["detector"]
+            config = detector.config
+            obj = detector._pose(snapshot, config.object_entity_id, None)
+            hand = detector._pose(snapshot, config.gripper_entity_id, config.gripper_link_id)
+            relative = _relative(hand, obj) if obj is not None and hand is not None else None
+            initial, reference = detector.initial_object_position, detector.reference
+            ready = bool(complete(payload) and initial is not None and reference is not None
+                         and relative is not None
+                         and obj.xyz_m[2] - initial[2] >= config.minimum_lift_m
+                         and math.dist(relative[0], reference[0]) <= config.position_tolerance_m
+                         and _rotation_distance(relative[1], reference[1]) <= config.rotation_tolerance_rad)
+            reason = "awaiting_corresponding_payload"
+            if complete(payload) and (obj is None or hand is None):
+                state["errors"].add("navigation_payload_pose_unavailable")
+        if ready:
+            state["relationship_activated"] = True
+        else:
+            state["relationship_block_reason"] = reason
+            if atom["kind"] == "navigation":
+                state["navigation"].stable_since = None
+                state["navigation"].last_result = dict(passed=False, state="waiting_for_semantic_stage", reason=reason)
+        return ready
+
+    def navigation_reading(self, state, reading):
+        """A new stage cannot reuse occupancy inherited from an earlier visit."""
+        if self.contract is None:
+            return reading
+        key = state["atom"]["id"]
+        gate = self.contract["activations"][key]
+        if not gate.get("require_reentry"):
+            return reading
+        if reading.get("state") not in {"at_goal", "navigating"}:
+            return reading
+        at_goal = reading.get("state") == "at_goal"
+        if key not in self.arrivals:
+            self.arrivals[key] = not at_goal
+        if not at_goal:
+            self.arrivals[key] = True
+        if not self.arrivals[key]:
+            state["navigation"].stable_since = None
+            reading = dict(reading, passed=False, state="waiting_for_departure",
+                           stable_s=0.0, reason="new_stage_requires_distinct_goal_entry")
+            state["navigation"].last_result = reading
+        return reading

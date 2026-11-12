@@ -40,7 +40,7 @@ class ReleasedPlaceDetector:
             return self.last_result
         value=next((j.position for j in snapshot.joints if j.entity_id==self.atom['robot_entity_id']
                     and j.joint_id==self.joint_id and j.unit=='m'),None)
-        close=(self.atom.get('gripper_attempt') or {}).get('close_position_m')
+        close=self.atom.get('release_close_position_m', (self.atom.get('gripper_attempt') or {}).get('close_position_m'))
         opening=self.atom.get('release_position_m')
         if value is None or not math.isfinite(value) or close is None or opening is None or close==opening:
             self._reset();return result('release_joint_or_direction_unavailable',validity='unavailable')

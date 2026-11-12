@@ -45,6 +45,8 @@ def _advance_gripper_attempt(watch, value, now):
 class AtomicEvaluator:
     def __init__(self, spec, catalog):
         self.spec = spec
+        from .relationships import RelationshipGate
+        self.relationship_gate = RelationshipGate(spec)
         self.previous = None
         self.first_time = None
         self.count = 0
@@ -59,6 +61,10 @@ class AtomicEvaluator:
         flip_contract = (len(spec["atoms"]) in {1, 2}
                          and all(a.get("kind") == "flip" and a.get("max_score") == 50 for a in spec["atoms"])
                          and spec.get("aggregation", {}).get("max_score") == 50 * len(spec["atoms"]))
+        self.level_quality_scoring = any(a.get('placement_policy') in {'controlled_container_level_distance/3', 'controlled_container_level_distance/4'} for a in spec['atoms'])
+        if self.level_quality_scoring and (len(spec['atoms']) != 2 or sorted(a['kind'] for a in spec['atoms']) != ['grasp','place']):
+            raise ValueError('Level-distance task total requires one source-bound grasp and one placement')
+        self.level_weighted_scoring = any(a.get('placement_policy') == 'controlled_container_level_distance/4' for a in spec['atoms'])
         self.fruit_score_contract = None
         if self.current_state_scoring:
             from .fruit import validate_score_contract
@@ -227,7 +233,12 @@ class AtomicEvaluator:
                 )
                 if atom.get("completion_rule"):
                     from .place_completion import ReleasedPlaceDetector
-                    state["release_stability"] = ReleasedPlaceDetector(atom, catalog,
+                    if atom.get('placement_policy') in {'controlled_container_distance/2', 'controlled_container_level_distance/3', 'controlled_container_level_distance/4'}:
+                        from .controlled_place import ControlledContainerDetector
+                        detector_type = ControlledContainerDetector
+                    else:
+                        detector_type = ReleasedPlaceDetector
+                    state["release_stability"] = detector_type(atom, catalog,
                         support_link_id=state.get("support_link_id") or state.get("goal_reference_link_id"))
                 metrics = dict(position=dict(
                     kind="position_error", entity_id=atom["object_entity_id"],
@@ -334,8 +345,12 @@ class AtomicEvaluator:
                 watch["last_observed_time_s"] = None
                 continue
             _advance_gripper_attempt(watch, value, now)
-        for key, state in self.states.items():
+        keys = self.relationship_gate.order or self.states.keys()
+        for key in keys:
+            state = self.states[key]
             atom = state["atom"]
+            if not self.relationship_gate.ready(self, state, snapshot):
+                continue
             if atom.get("gripper_attempt") and atom["kind"] != "place":
                 watch = self.gripper_attempts[state["attempt_identity"]]
                 if not watch["available"]:
@@ -365,7 +380,7 @@ class AtomicEvaluator:
                 if watch["ordinal"] > expected or (atom["kind"] == "grasp" and not watch["closed"]):
                     state["attempt_ended"] = True
                     continue
-            if atom["kind"] != "place" and any(self.states[d]["status"] != "completed" for d in atom.get("after", [])):
+            if self.relationship_gate.contract is None and atom["kind"] != "place" and any(self.states[d]["status"] != "completed" for d in atom.get("after", [])):
                 continue
             if atom["kind"] == "containment":
                 reading = state["containment"].update(snapshot)
@@ -377,6 +392,7 @@ class AtomicEvaluator:
                     state["errors"].add(reading["reason"])
             elif atom["kind"] == "navigation":
                 reading = state["navigation"].update(snapshot)
+                reading = self.relationship_gate.navigation_reading(state, reading)
                 if reading.get("passed") is None and state["completion"] is None:
                     state["errors"].add(reading.get("reason", "navigation_evidence_unavailable"))
             elif atom["kind"] == "coffee":
@@ -498,7 +514,7 @@ class AtomicEvaluator:
                     state["values"], state["settled_goal_evidence"] = measure(
                         atom, state["program"], snapshot, state["values"],
                         state.get("surface_proximity", {}))
-                    if atom.get('placement_policy') == 'container_released_stable/1':
+                    if atom.get('placement_policy') in {'container_released_stable/1', 'controlled_container_distance/2', 'controlled_container_level_distance/3', 'controlled_container_level_distance/4'}:
                         from .container_place import measure as measure_container
                         state['values'], state['container_evidence'] = measure_container(atom, state, snapshot, state['values'])
                 else:
@@ -513,8 +529,15 @@ class AtomicEvaluator:
                 if requires_surface(atom):
                     surface = state.get("surface_proximity", {})
                     region = region and surface.get("validity") == "valid" and surface.get("passed") is True
+                options = {}
+                if atom.get('placement_policy') in {'controlled_container_distance/2', 'controlled_container_level_distance/3', 'controlled_container_level_distance/4'}:
+                    container = state.get('container_evidence', {})
+                    region = region and container.get('validity') == 'valid' and container.get('passed') is True
+                    binding = atom.get('placement_grasp_binding', {})
+                    grasp = self.states.get(binding.get('grasp_atomic_id'), {})
+                    options['grasp_verified'] = (binding.get('status') == 'bound' and grasp.get('completion') is not None)
                 state["release_stability"].update(snapshot,
-                    eligible=state.get("placement_cycle_eligible", True), region_ready=bool(region))
+                    eligible=state.get("placement_cycle_eligible", True), region_ready=bool(region), **options)
             reading = self._action(state, False, True)
             if self.current_state_scoring and reading["status"] != "completed":
                 if state["completion"] is not None:
@@ -601,6 +624,8 @@ class AtomicEvaluator:
             state["placement_cycle_eligible"] = True
 
     def _confirm_grasp_from_placement(self, state, now):
+        if state['atom'].get('placement_policy') in {'controlled_container_distance/2', 'controlled_container_level_distance/3', 'controlled_container_level_distance/4'}:
+            return
         metrics = state['completion']['metrics']
         if state['atom'].get('placement_policy') == 'container_released_stable/1':
             container, release = metrics.get('container_containment', {}), metrics.get('release_stability', {})
@@ -640,6 +665,9 @@ class AtomicEvaluator:
                                 place_id=state["atom"]["id"], t=now, score=100.0))
 
     def _action(self, state, final, complete):
+        inactive = self.relationship_gate.inactive_action(state, final, complete)
+        if inactive is not None:
+            return inactive
         atom = state["atom"]
         kind = atom["kind"]
         values = state["values"]
@@ -672,6 +700,9 @@ class AtomicEvaluator:
             score = 100.0 if passed else 0.0 if final and complete else None
             status = "completed" if passed else "failed" if final and complete else "pending"
             detail = dict(rule={k: atom[k] for k in ("position_tolerance_m", "yaw_tolerance_rad", "hold_s")})
+            if not atom.get("heading_required", True):
+                detail["rule"].pop("yaw_tolerance_rad")
+                detail["rule"]["heading_required"] = False
             reason = None if passed else metrics.get("reason", "navigation_goal_or_stability_not_met")
         elif kind == "coffee":
             metrics = state["coffee"].last_result
@@ -733,15 +764,38 @@ class AtomicEvaluator:
             near_surface = not surface_required or (surface_valid and surface["passed"] is True)
             completion = state["release_stability"].last_result if "release_stability" in state else None
             lifecycle_ready = completion is None or completion.get("passed") is True
-            eligible = position_valid and near_surface and cycle_ready and lifecycle_ready
+            container = state.get('container_evidence', {})
+            containment_ready = (atom.get('placement_policy') not in {'controlled_container_distance/2', 'controlled_container_level_distance/3', 'controlled_container_level_distance/4'}
+                                 or container.get('validity') == 'valid' and container.get('passed') is True)
+            eligible = position_valid and near_surface and cycle_ready and lifecycle_ready and containment_ready
             if eligible:
                 score = float(next((s for threshold, s in atom["place_tiers_m"]
                                     if position.value <= threshold), 0))
             elif final and complete and surface_valid:
                 score = 0.0
-            passed = bool(eligible and score is not None and score > 0)
+            levelness = None
+            if atom.get('placement_policy') in {'controlled_container_level_distance/3', 'controlled_container_level_distance/4'}:
+                levelness = container.get('levelness', {})
+                if eligible and levelness.get('validity') == 'valid':
+                    from .level_place import interpolate
+                    distance_score = interpolate(position.value, atom['container_region']['levelness']['distance_score_anchors_m'])
+                    from .level_place import combine_quality
+                    score = combine_quality(distance_score, levelness['score'], atom['container_region']['levelness'])
+                    levelness = dict(levelness, distance_score=distance_score,
+                                     combined_score=score, combination=atom['container_region']['levelness'].get('combination', 'distance_times_levelness/100'))
+                else:
+                    eligible = False
+                    if final and complete: score = 0.
+            threshold = atom.get('container_region', {}).get('levelness', {}).get('minimum_success_score', 60.)
+            hard_level_ok = (atom.get('placement_policy') != 'controlled_container_level_distance/4' or
+                levelness is not None and levelness.get('tilt_deg') is not None and
+                levelness['tilt_deg'] <= atom['container_region']['levelness']['maximum_tilt_deg'] + 1e-7)
+            passed = bool(eligible and hard_level_ok and score is not None and
+                (score + 1e-9 >= threshold if levelness is not None else score > 0))
             status = "completed" if passed else "failed" if final and complete else "pending"
             metrics = {k: asdict(v) for k, v in values.items()}
+            if levelness is not None:
+                metrics["levelness"] = deepcopy(levelness)
             if surface_required:
                 metrics["surface_proximity"] = deepcopy(surface)
             if completion is not None:
@@ -759,7 +813,9 @@ class AtomicEvaluator:
                 goal_derived=atom["goal_provenance"]["derived"] if atom.get("goal_provenance") else None,
                 goal_xyz_m=atom["goal_xyz_m"], goal_quat_xyzw=atom["goal_quat_xyzw"],
                 distance_score_tiers_m=atom["place_tiers_m"],
-                place_goal_criteria=("source_goal_horizontal_distance_and_fixed_support_gap"
+                place_goal_criteria=("controlled_source_goal_root_3d_distance_and_container"
+                                     if atom.get("placement_policy") in {"controlled_container_distance/2", "controlled_container_level_distance/3", "controlled_container_level_distance/4"} else
+                                     "source_goal_horizontal_distance_and_fixed_support_gap"
                                      if atom.get("placement_policy") == SETTLED_POSITION_POLICY else
                                      "object_root_distance_and_target_surface_proximity"
                                      if surface_required else "position_only"),
@@ -768,12 +824,19 @@ class AtomicEvaluator:
             )
             if atom.get("placement_policy") == SETTLED_POSITION_POLICY:
                 detail["settled_goal_evidence"] = deepcopy(state.get("settled_goal_evidence"))
-            if atom.get('placement_policy') == 'container_released_stable/1':
+            if atom.get('placement_policy') in {'container_released_stable/1', 'controlled_container_distance/2', 'controlled_container_level_distance/3', 'controlled_container_level_distance/4'}:
                 metrics['container_containment'] = deepcopy(state.get('container_evidence'))
-                detail.update(place_goal_criteria='main_collision_geometry_inside_source_bound_container',
+                detail.update(place_goal_criteria=('controlled_source_goal_root_3d_distance_and_container'
+                    if atom.get('placement_policy') in {'controlled_container_distance/2', 'controlled_container_level_distance/3', 'controlled_container_level_distance/4'} else
+                    'main_collision_geometry_inside_source_bound_container'),
                               container_region_provenance=atom['container_region']['provenance'])
                 if not passed and not (state.get('container_evidence') or {}).get('passed'):
                     reason = (state.get('container_evidence') or {}).get('reason') or 'container_evidence_unavailable'
+            if levelness is not None:
+                detail.update(place_goal_criteria=('controlled_root_distance_weighted_gravity_levelness' if self.level_weighted_scoring else 'controlled_root_distance_times_gravity_levelness'),
+                    minimum_success_score=threshold, orientation_rule='plane_tilt_only_no_yaw')
+                if eligible and not passed: reason = ('tilt_exceeds_45deg' if not hard_level_ok else 'combined_placement_score_below_success_threshold')
+                detail['maximum_tilt_deg'] = atom['container_region']['levelness'].get('maximum_tilt_deg')
             if completion is not None:
                 detail.update(completion_rule=deepcopy(atom["completion_rule"]),
                     stable_release_observed=completion.get("passed") is True)
@@ -938,6 +1001,9 @@ class AtomicEvaluator:
         known = [a["score"] for a in actions.values() if a["score"] is not None]
         n = len(actions)
         aggregate_score = sum(known) if self.score_aggregation == "sum" else sum(known) / n
+        if self.level_quality_scoring and not self.level_weighted_scoring:
+            # Historical product-only task totals retain their frozen meaning.
+            aggregate_score = next(a['score'] or 0. for a in actions.values() if a['kind'] == 'place')
         if self.fruit_score_contract is not None:
             # Do not sum rounded display contributions (three times 33.3 is
             # 99.9), or accumulate floating error for other source counts.
@@ -957,7 +1023,7 @@ class AtomicEvaluator:
             schema="atomic-task-result/2",
             sample_id=self.spec["sample_id"],
             final=final,
-            scoring_contract=(
+            scoring_contract=(("Controlled source-bound grasp and release are mandatory gates. Placement score is 70% continuous root-distance score plus 30% gravity-levelness score; task total is the mean of grasp and placement scores. Success requires score >=60 AND tilt <=45deg. Yaw is not scored." if self.level_weighted_scoring else "Controlled source-bound grasp and release are mandatory gates. Task total is continuous root-distance score multiplied by principal-plane gravity-levelness score divided by 100. Minimum task score 60; yaw and plane-normal sign are not scored. Frozen historical policies retain their original rules.") if self.level_quality_scoring else (
                 (f"Source fruits: {n}; each currently inside the real plate for 0.75s earns 100/{n}; maximum 100. "
                  "Scores are revoked on exit; all source fruits must currently pass. Boundary margin 2mm; "
                  + ("Direct plate support enters at -5 to +10mm and retains at -10 to +12mm; "
@@ -991,8 +1057,10 @@ class AtomicEvaluator:
                    "for 100/80/60 points; beyond 10cm earns zero. They do not read or require surface geometry, "
                    "orientation, opening or stability; they cannot supply surface proof to confirm a grasp."
                    if any(a.get("placement_policy") == "position_only/2" for a in self.spec["atoms"]) else "")
-            ),
-            score_aggregation=self.score_aggregation,
+                        )),
+            placement_quality_contract=(dict(task_total=('(grasp_score + placement_score) / 2; placement_score = 0.7 * distance_score + 0.3 * levelness_score' if self.level_weighted_scoring else 'distance_score * levelness_score / 100'), minimum_success_score=60,
+                grasp_and_controlled_release='mandatory_gates_not_additional_points', orientation='principal_plane_tilt_to_gravity_no_yaw') if self.level_quality_scoring else None),
+            score_aggregation=("mean" if self.level_weighted_scoring else "placement_distance_times_levelness/1") if self.level_quality_scoring else self.score_aggregation,
             success_policy=self.spec.get("aggregation", {}).get("success", "all_atoms_pass"),
             task_completion_satisfied=bool(valid and completed_within_deadline),
             max_score=self.spec.get("aggregation", {}).get("max_score", 100.0),

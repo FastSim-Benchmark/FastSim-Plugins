@@ -249,6 +249,7 @@ def parse_document(raw, robot_manifests, *, place_overrides=None):
             if atom.get('kind') == 'grasp':
                 atom['grasp_retry_policy'] = retry_policy
     from .container_place import POLICY as CONTAINER_POLICY, validate as validate_container
+    from .placement_policy import CONTROLLED_CONTAINER_POLICY, LEVEL_CONTAINER_POLICY, LEVEL_WEIGHTED_CONTAINER_POLICY
     for region in evaluation.get('container_placements', []):
         validate_container(region)
         matches = [a for a in atoms if a.get('kind') == 'place'
@@ -259,7 +260,10 @@ def parse_document(raw, robot_manifests, *, place_overrides=None):
                             and region.get('root_reference_binding') == 'identity_fixed_root_body/1'))]
         if len(matches) != 1:
             raise ValueError('Container placement must bind one source object/target link')
-        matches[0].update(placement_policy=CONTAINER_POLICY, position_only=True,
+        policy = region.get('placement_policy', CONTAINER_POLICY)
+        if policy not in {CONTAINER_POLICY, CONTROLLED_CONTAINER_POLICY, LEVEL_CONTAINER_POLICY, LEVEL_WEIGHTED_CONTAINER_POLICY}:
+            raise ValueError('Unsupported container placement policy')
+        matches[0].update(placement_policy=policy, position_only=True,
                           goal_reference_link=region['target_link'],
                           container_region=copy.deepcopy(region))
     for atom in atoms:
@@ -272,9 +276,14 @@ def parse_document(raw, robot_manifests, *, place_overrides=None):
         atom.setdefault("label", key)
         atom.setdefault("source_nodes", [])
         atom.setdefault("source_pointer", "evaluation.atomic_tasks." + str(len(ids) - 1))
-        for dep in atom.get("after", []):
-            if dep not in ids[:-1]:
-                raise ValueError("after must refer to an earlier declared atomic id")
+        if "after_any" in atom:
+            raise ValueError("after_any requires an explicit versioned relationships activation")
+        if "heading_required" in atom and (atom["kind"] != "navigation" or type(atom["heading_required"]) is not bool):
+            raise ValueError("heading_required is a boolean navigation policy")
+        if not evaluation.get("relationships"):
+            for dep in atom.get("after", []):
+                if dep not in ids[:-1]:
+                    raise ValueError("after must refer to an earlier declared atomic id")
         if atom["kind"] == "coffee":
             from .coffee import validate_atom
 
@@ -289,9 +298,9 @@ def parse_document(raw, robot_manifests, *, place_overrides=None):
                 raise ValueError("Placement position_only must be a boolean")
             explicit_policy = "placement_policy" in atom
             atom.setdefault("placement_policy", ROOT_DISTANCE_POLICY if atom["position_only"] else "pose_and_release/1")
-            if atom["placement_policy"] not in {ROOT_DISTANCE_POLICY, SETTLED_POSITION_POLICY, LEGACY_ROOT_DISTANCE_POLICY, POSITION_ONLY_POLICY, CONTAINER_POLICY, "position_only/1", "pose_and_release/1"}:
+            if atom["placement_policy"] not in {ROOT_DISTANCE_POLICY, SETTLED_POSITION_POLICY, LEGACY_ROOT_DISTANCE_POLICY, POSITION_ONLY_POLICY, CONTAINER_POLICY, CONTROLLED_CONTAINER_POLICY, LEVEL_CONTAINER_POLICY, LEVEL_WEIGHTED_CONTAINER_POLICY, "position_only/1", "pose_and_release/1"}:
                 raise ValueError("Unsupported placement policy")
-            if atom['placement_policy'] == CONTAINER_POLICY:
+            if atom['placement_policy'] in {CONTAINER_POLICY, CONTROLLED_CONTAINER_POLICY, LEVEL_CONTAINER_POLICY, LEVEL_WEIGHTED_CONTAINER_POLICY}:
                 validate_container(atom.get('container_region'))
                 if not atom['position_only'] or not atom.get('completion_rule'):
                     raise ValueError('Container placement requires release stability and no orientation gate')
@@ -463,9 +472,14 @@ def parse_document(raw, robot_manifests, *, place_overrides=None):
             for field in required:
                 if field not in atom:
                     raise ValueError("Placement missing " + field)
-        for dep in atom.get("after", []):
-            if dep not in ids[:-1]:
-                raise ValueError("after must refer to an earlier declared atomic id")
+        if "after_any" in atom:
+            raise ValueError("after_any requires an explicit versioned relationships activation")
+        if "heading_required" in atom and (atom["kind"] != "navigation" or type(atom["heading_required"]) is not bool):
+            raise ValueError("heading_required is a boolean navigation policy")
+        if not evaluation.get("relationships"):
+            for dep in atom.get("after", []):
+                if dep not in ids[:-1]:
+                    raise ValueError("after must refer to an earlier declared atomic id")
     return dict(
         schema="atomic-task-evaluation/1",
         atoms=atoms,
@@ -493,14 +507,26 @@ def compile_spec(
     origin = source_uri if source_uri is not None else source if isinstance(source, (str, Path)) else None
     identity = source_identity(raw, origin)
     if identity is not None:
-        return compile_flip_spec(raw, sample_id=sample_id, duration_s=duration_s, identity=identity)
+        result = compile_flip_spec(raw, sample_id=sample_id, duration_s=duration_s, identity=identity)
+        from .source_actions import semantic_settings
+        config = semantic_settings(raw).get("relationships")
+        if config is not None:
+            from .relationships import bind_relationships
+            result = bind_relationships(result, config)
+        return result
     from .fruit import compile_fruit_spec
     from .fruit import source_identity as fruit_identity
 
     identity = fruit_identity(raw, origin)
     if identity is not None:
-        return compile_fruit_spec(raw, sample_id=sample_id, duration_s=duration_s,
-                                  identity=identity, geometry_inputs=geometry_inputs)
+        result = compile_fruit_spec(raw, sample_id=sample_id, duration_s=duration_s,
+                                    identity=identity, geometry_inputs=geometry_inputs)
+        from .source_actions import semantic_settings
+        config = semantic_settings(raw).get("relationships")
+        if config is not None:
+            from .relationships import bind_relationships
+            result = bind_relationships(result, config)
+        return result
     robots = {
         k: yaml.safe_load(Path(v).read_text()) if isinstance(v, (str, Path)) else v
         for k, v in (robot_manifests or {}).items()
@@ -558,6 +584,9 @@ def compile_spec(
                 if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
                     raise ValueError("Invalid placement threshold " + key)
     from .placement_policy import compile_bindings
+    if evaluation.get("relationships") is not None:
+        from .relationships import bind_relationships
+        spec = bind_relationships(spec, evaluation["relationships"])
 
     compile_bindings(spec["atoms"])
     spec.update(

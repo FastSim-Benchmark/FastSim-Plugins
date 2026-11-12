@@ -23,6 +23,9 @@ def validate(region):
     points=np.asarray(region.get('object_points_m',[]),float)
     if points.ndim!=2 or points.shape[1:]!=(3,) or len(points)<4 or not np.isfinite(points).all():
         raise ValueError('Container evaluation requires compiled collision surface samples')
+    if region.get('placement_policy') in {'controlled_container_level_distance/3', 'controlled_container_level_distance/4'}:
+        from .level_place import validate_levelness
+        validate_levelness(region)
     if not region.get('provenance'):
         raise ValueError('Container geometry requires source provenance')
     if region.get('projection_policy'):
@@ -64,6 +67,9 @@ def compile_regions(raw,regions,*,source,project):
         if region.get('projection_policy'):
             from scipy.spatial import ConvexHull
             region['object_hull_points_m']=vertices[ConvexHull(vertices).vertices].tolist()
+        if region.get('placement_policy') in {'controlled_container_level_distance/3', 'controlled_container_level_distance/4'}:
+            from .level_place import compile_normal
+            region['levelness_normal_local'], region['levelness_geometry'] = compile_normal(vertices)
         definition,stage,target_provenance=component(region['target_entity_id'])
         candidates=[p for p in stage.Traverse(Usd.TraverseInstanceProxies()) if p.GetName()==region['target_link']]
         if len(candidates)!=1:raise ValueError('Container target link must resolve uniquely')
@@ -123,17 +129,23 @@ def measure(atom,state,snapshot,values):
                 root_projection_inside=root_inside,receiving_floor_world_z_m=floor,object_bottom_world_z_m=bottom,
                 bottom_to_floor_m=gap,below_floor_tolerance_m=region['below_floor_tolerance_m'],max_floor_gap_m=max_gap,
                 orientation_is_a_gate=False)
-            for key in ('position','place_region'):
+            for key in (() if atom.get('placement_policy') in {'controlled_container_distance/2', 'controlled_container_level_distance/3', 'controlled_container_level_distance/4'} else ('position','place_region')):
                 if key in output:
                     output[key]=replace(output[key],value=0. if passed else 1.,passed=passed,validity='valid',error=reason)
+            if atom.get('placement_policy') in {'controlled_container_level_distance/3', 'controlled_container_level_distance/4'}:
+                from .level_place import measure_levelness
+                evidence['levelness'] = measure_levelness(region, obj)
             return output,evidence
         enough = fraction > .5 if threshold == .5 else fraction >= threshold
         passed=bool(np.all(root>=lo) and np.all(root<=hi) and enough)
         evidence.update(validity='valid',passed=passed,reason=None if passed else 'object_not_mainly_inside_container',inside_fraction=fraction,required_inside_fraction=threshold,inside_comparison='greater' if threshold == .5 else 'greater_equal',root_local_xyz_m=root.tolist(),min_xyz_m=lo.tolist(),max_xyz_m=hi.tolist(),target_entity_id=region['target_entity_id'],target_link=region['target_link'],orientation_is_a_gate=False)
-    for key in ('position','place_region'):
+    for key in (() if atom.get('placement_policy') in {'controlled_container_distance/2', 'controlled_container_level_distance/3', 'controlled_container_level_distance/4'} else ('position','place_region')):
         if key in output:
             metric=output[key]
             output[key]=replace(metric,value=0. if evidence['passed'] is True else 1.,passed=evidence['passed'],validity=evidence['validity'],error=evidence['reason'])
+    if atom.get('placement_policy') in {'controlled_container_level_distance/3', 'controlled_container_level_distance/4'}:
+        from .level_place import measure_levelness
+        evidence['levelness'] = measure_levelness(region, obj)
     return output,evidence
 
 

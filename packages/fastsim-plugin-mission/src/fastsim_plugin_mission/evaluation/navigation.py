@@ -10,6 +10,8 @@ from .action_graph import _wrap, _yaw
 
 class NavigationDetector:
     def __init__(self, atom, catalog):
+        if "heading_required" in atom and type(atom["heading_required"]) is not bool:
+            raise ValueError("Navigation heading_required must be a boolean")
         self.atom = atom
         self.joints = []
         for index, name in enumerate(atom.get("base_joints") or []):
@@ -68,12 +70,12 @@ class NavigationDetector:
         distance, yaw_error, goal = min(
             candidates,
             key=lambda r: (
-                not (r[0] <= tolerance and r[1] <= yaw_tolerance),
+                not (r[0] <= tolerance and (not self.atom.get('heading_required', True) or r[1] <= yaw_tolerance)),
                 r[0],
                 r[1],
             ),
         )
-        passed = distance <= tolerance and yaw_error <= yaw_tolerance
+        passed = distance <= tolerance and (not self.atom.get('heading_required', True) or yaw_error <= yaw_tolerance)
         now = snapshot.evidence.sim_time_s
         if passed:
             if self.stable_since is None:
@@ -93,4 +95,8 @@ class NavigationDetector:
             yaw_tolerance_rad=yaw_tolerance,
             base_source="declared_embedded_base_joints" if self.joints else "robot_root",
         )
+        if not self.atom.get("heading_required", True):
+            self.last_result["heading_required"] = False
+            self.last_result["diagnostic_yaw_error_rad"] = self.last_result.pop("yaw_error_rad")
+            self.last_result.pop("yaw_tolerance_rad")
         return self.last_result

@@ -30,9 +30,15 @@ def analyze_control_dag(task, *, robot_bindings=None, gripper_joints=()):
     nodes = {k: v for k, v in task.items() if isinstance(v, Mapping) and "kind" in v}
     if not nodes or task.get("entry") not in nodes:
         raise ValueError("Source control graph needs an existing entry")
-    allowed = {"action", "evaluation", "success", "fail", "join", "fork"}
+    allowed = {"action", "evaluation", "success", "fail", "join", "fork", "simulation_wait"}
     if any(v["kind"] not in allowed for v in nodes.values()):
         raise ValueError("Unsupported source control node kind")
+    if any(v["kind"] == "simulation_wait" for v in nodes.values()):
+        # A native wait has no robot/object effect. Preserve its control edges
+        # while enumerating authored actions, and use the runtime compiler's
+        # strict field/time validation rather than silently dropping a node.
+        from fastsim_plugin_mission.blueprint.compiler import compile_blueprint
+        compile_blueprint(task)
     rank = {key: i for i, key in enumerate(nodes)}
     edges, outgoing, incoming = [], {k: [] for k in nodes}, {k: [] for k in nodes}
     for key, node in nodes.items():

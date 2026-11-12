@@ -177,7 +177,11 @@ def compile_unified(
     from .source_actions import semantic_settings
     container_placements = copy.deepcopy(semantic_settings(raw).get('container_placements', []))
     grasp_retry_policy = semantic_settings(raw).get('grasp_retry_policy')
+    from .source_actions import semantic_settings
+    relationship_config = copy.deepcopy(semantic_settings(raw).get("relationships"))
     raw["evaluation"] = dict(atomic_tasks=atoms)
+    if relationship_config is not None:
+        raw["evaluation"]["relationships"] = relationship_config
     if grasp_retry_policy:
         raw['evaluation']['grasp_retry_policy'] = grasp_retry_policy
     if container_placements:

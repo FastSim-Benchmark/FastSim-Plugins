@@ -260,7 +260,11 @@ def compile_typed(
         if atom["kind"] == "place":
             atom.setdefault("completion_rule", default_rule())
             atom["stable_release_hold_s"] = atom["completion_rule"]["hold_s"]
+    from .source_actions import semantic_settings
+    relationship_config = copy.deepcopy(semantic_settings(raw).get("relationships"))
     raw["evaluation"] = dict(atomic_tasks=atoms)
+    if relationship_config is not None:
+        raw["evaluation"]["relationships"] = relationship_config
     spec = compile_spec(
         raw,
         sample_id=sample_id,
