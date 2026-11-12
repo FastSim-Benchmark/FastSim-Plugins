@@ -1,0 +1,88 @@
+{
+  "scope": "Isolation of opt-in reactive plugin from tasks that do not select it",
+  "baseline_commit": "271374daf428cd92143a88e3cd26a7e8c82f5943",
+  "existing_python_files_byte_identical": 298,
+  "existing_package_files_compared": 435,
+  "existing_executable_code_bytes_identical": true,
+  "unchanged_existing_contracts": [
+    "Mission factory and package root exports",
+    "existing dependency constraints and extras",
+    "version number and CLI scripts",
+    "existing component IDs, defaults, manifest contents and hashes",
+    "existing execution, planning, action and motion codecs"
+  ],
+  "intentional_shared_metadata_additions": [
+    "fastsim.plugins entry fastsim.reactive-environment",
+    "component plugin://fastsim/reactive-environment@0.1.48"
+  ],
+  "nonreactive_compilation": {
+    "passed": true,
+    "identical_execution_plan": true,
+    "digest": "9a3fca64b89df3d892d952b692769a5b649192243330fd8d2aa8cd3b9c0f3ff4",
+    "selected_plugins": [
+      "mission",
+      "record",
+      "scene_tick_observer"
+    ],
+    "reactive_component_selected": false
+  },
+  "fresh_process_legacy_lifecycle": {
+    "passed": true,
+    "reactive_import_attempts": 0,
+    "reactive_tasks_started": 0,
+    "original_control_frames_completion_policy_event_order_and_cleanup_asserted": true
+  },
+  "differential_existing_suite": {
+    "test_cases_compared": 7996,
+    "changed_outcomes": [],
+    "new_regressions": 0,
+    "baseline_summary": {
+      "passed": 7142,
+      "failed": 233,
+      "skipped": 184,
+      "errors": 438
+    },
+    "candidate_summary": {
+      "passed": 7142,
+      "failed": 233,
+      "skipped": 184,
+      "errors": 438
+    },
+    "note": "The baseline is not green in this environment. Identical failures/errors are not counted as passed; comparison is by test ID and execution phase."
+  },
+  "new_isolation_tests": {
+    "passed": 2,
+    "checks": [
+      "fresh-process legacy lifecycle with reactive imports forbidden",
+      "Core imports restricted to reactive plugin host and fluid adapter"
+    ]
+  },
+  "architecture_guard_note": "The existing SDK boundary test already fails on evaluation/place_surface_source.py in the official baseline. The new reactive I/O files are explicitly listed; existing non-reactive violations are not hidden or relaxed.",
+  "native_physical_regression": {
+    "run_id": "e510e4c8c7e54a1dbd510e14854591df",
+    "state": "completed_passed",
+    "last_observed_sim_time_s": 107.86666666666666,
+    "triggered_sim_time_s": 46.7,
+    "full_15_seconds_validated": true,
+    "recording_finalized": true,
+    "all_27_commands_succeeded": true,
+    "report": "reactive-native-immediate-20261111.json"
+  },
+  "conclusion": "No regression was found for unselected-reactive tasks in the inspected source/package boundaries, compiled plan, lifecycle test or differential suite. Component enumeration intentionally exposes one additional plugin. The native immediate case passed on the documented official stack; this is not a universal guarantee for unknown third-party integrations.",
+  "targeted_final_suite": {
+    "passed": 192,
+    "deselected": 1,
+    "deselected_reason": "Existing optional configured-SDK adapter test requires fastsim_model; not counted as passed."
+  },
+  "tested_runtime_source_tree_sha": "7c73d4873cebec06c180de45a13b92be0645d309",
+  "native_delayed_physical_regression": {
+    "run_id": "53abd1bc7d4040afb98b292dc2caac16",
+    "state": "completed_passed",
+    "last_observed_sim_time_s": 107.83333333333333,
+    "configured_delay_simulation_s": 3.3,
+    "button_to_first_emission_s": 3.3333333333333286,
+    "full_15_seconds_validated": true,
+    "all_27_commands_succeeded": true,
+    "report": "reactive-native-delayed-3p3-20261111.json"
+  }
+}

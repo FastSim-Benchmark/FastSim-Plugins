@@ -353,4 +353,10 @@ components:
         manifest: mission-evaluation.yaml
         sha256: 5828b2b133e6f69e7d72ea66d758089505a0ec0a10bf2e27990ff381cb121859
     stable: 0.1.48
+  plugin://fastsim/reactive-environment:
+    releases:
+      0.1.48:
+        manifest: reactive-environment.yaml
+        sha256: fe7dab661292ecf605d3a197e38046d26491653c723ea096bb3fcc257fb10a5c
+    stable: 0.1.48
 schema: fastsim-registry-index/1

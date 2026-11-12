@@ -1,0 +1,80 @@
+# Configuration fragment for the generic framework; not a runnable physical task.
+# Replace all entity/joint IDs with the actual SceneQuery catalog bindings.
+# The event adapter demonstrates invocation only; it implements no device behavior.
+plugins:
+  environment_logic:
+    use: plugin://fastsim/reactive-environment@0.1.48
+    config:
+      output_directory: runs/environment-logic/run-unique-id
+      trace_samples: false
+      event_limit: 100000
+      rules:
+      - name: ordered-measurements
+        condition:
+          kind: sequence
+          timeout_s: 30
+          children:
+          - kind: compare
+            measurement:
+              kind: joint
+              entity_id: articulations.device
+              joint_id: first_axis
+              unit: m
+            operator: gte
+            threshold: 0.01
+          - kind: hold
+            ticks: 2
+            condition:
+              kind: and
+              children:
+              - kind: compare
+                measurement:
+                  kind: joint
+                  entity_id: articulations.device
+                  joint_id: second_axis
+                  unit: m
+                  reference: activation
+                operator: gte
+                threshold: 0.02
+              - kind: region
+                measurement:
+                  kind: position
+                  entity_id: objects.target
+                  reference_entity_id: articulations.device
+                bounds: [-0.1, -0.1, 0, 0.1, 0.1, 0.2]
+        execution:
+          trigger: once
+          max_executions: 1
+          quota_key: one-use-operation
+          busy: reject
+        action:
+          kind: event
+          topic: environment.logical-operation-requested
+          payload:
+            operation: configured-operation
+      - name: repeated-state-transitions
+        condition:
+          kind: hysteresis
+          enter:
+            kind: joint_position
+            entity_id: articulations.device
+            joint_id: switch_axis
+            unit: m
+            operator: gte
+            threshold: 0.002
+          leave:
+            kind: joint_position
+            entity_id: articulations.device
+            joint_id: switch_axis
+            unit: m
+            operator: lte
+            threshold: 0.0005
+        execution:
+          trigger: rising
+          initial: wait_release
+          max_executions: null
+          busy: queue
+          queue_limit: 8
+        action:
+          kind: event
+          topic: environment.state-transition-requested

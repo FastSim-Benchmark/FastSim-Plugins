@@ -1,0 +1,65 @@
+# Delayed variant; Run fragment; identifiers and thresholds must be calibrated for the target scene.
+plugins:
+  coffee_environment:
+    use: plugin://fastsim/reactive-environment@0.1.48
+    bindings:
+      machine: coffee_machine_a
+    config:
+      output_directory: runs/reactive-delayed-3p3
+      max_snapshot_age_s: 3.0
+      rules:
+      - name: coffee-button06-to-water
+        condition:
+          kind: hysteresis
+          enter:
+            kind: joint_position
+            entity_id: articulations.coffee_machine_a
+            joint_id: CoffeeMachine003_Button06_PrismaticJoint
+            unit: m
+            reference: initial
+            direction: 1
+            operator: gte
+            threshold: 0.0002
+          leave:
+            kind: joint_position
+            entity_id: articulations.coffee_machine_a
+            joint_id: CoffeeMachine003_Button06_PrismaticJoint
+            unit: m
+            reference: initial
+            direction: 1
+            operator: lte
+            threshold: 5.0e-05
+        execution:
+          trigger: rising
+          initial: wait_release
+          max_executions: null
+          busy: reject
+          queue_limit: 1
+        action:
+          delay_simulation_s: 3.3
+          kind: fluid_emission
+          resource_id: coffee-machine-right-outlet
+          request:
+            fluid_id: fluids.coffee
+            attachment:
+              parent: articulations.coffee_machine_a
+              link_name: CoffeeMachine003_Handle
+              position_m:
+              - 0.076976424
+              - 0.068304228
+              - -0.007700364
+              direction_local:
+              - 0.0
+              - 1.0
+              - 0.0
+              inherit_velocity: false
+            flow_rate_ml_s: 5.0
+            speed_m_s: 0.25
+            spread_radius_m: 0.005
+            duration_s: 15.0
+            seed: 20261021
+    access:
+      services:
+      - scene.query
+      - event.publish
+      - fluid.emitters

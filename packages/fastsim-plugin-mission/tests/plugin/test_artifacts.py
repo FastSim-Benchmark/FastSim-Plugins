@@ -309,6 +309,7 @@ def test_full_catalog_hashes_and_release_identities_include_every_component(cata
         "plugin://fastsim/mission-evaluation": "0.1.48",
         "model-adapter://fastsim/configured-sdk": "0.1.19",
         "plugin://fastsim/button-fluid-environment": "0.1.48",
+        "plugin://fastsim/reactive-environment": "0.1.48",
     }
     assert set(index["components"]) == set(expected_stable)
     for identity, component in index["components"].items():
