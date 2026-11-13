@@ -445,7 +445,7 @@ def parse_document(raw, robot_manifests, *, place_overrides=None):
                 raise ValueError("Unknown grasp rule field")
             atom["grasp_rule"] = dict(config_defaults, **authored_rule)
             atom.setdefault("grasp_policy", DEFAULT_GRASP_POLICY)
-            if atom["grasp_policy"] == "lifted_relative_stability/1":
+            if atom["grasp_policy"] in ("lifted_relative_stability/1", "lift_once/1"):
                 atom["grasp_rule"]["minimum_lift_m"] = authored_rule.get("minimum_lift_m", DEFAULT_MINIMUM_LIFT_M)
                 if not (type(atom["grasp_rule"]["minimum_lift_m"]) in (int, float)
                         and math.isfinite(atom["grasp_rule"]["minimum_lift_m"])
