@@ -75,7 +75,7 @@ def build_full_door_plan(execution, state, swept_names, period_s, limits):
     from scipy.interpolate import PchipInterpolator
     from .joint_policy import resolve_joint_policy
     from .bounded_frame_plan import BoundedFramePlanner
-    from ..._continuation_geometry import validate_samples
+    from ..._continuation_geometry import SampleValidationContext
     from .whole_path_collision import WholePathCollision
 
     started = time.perf_counter()
@@ -254,6 +254,12 @@ def build_full_door_plan(execution, state, swept_names, period_s, limits):
     # Check the actual linear playback, at every physics half-control tick and
     # further subdivide large joint/door increments. Door geometry uses an exact
     # hinge rotation, never a linear extrapolation of its translation.
+    frozen_obstacles = tuple(
+        replace(o, linear_velocity=np.zeros(3), angular_velocity=np.zeros(3))
+        for o in state.obstacles
+    )
+    validation = SampleValidationContext(planner, frozen_obstacles)
+    moving_indices = tuple(i for i, o in enumerate(frozen_obstacles) if o.name in moving)
     last_q = None
     last_s = 0.0
     for i, (value, s) in enumerate(zip(values, progress)):
@@ -278,13 +284,8 @@ def build_full_door_plan(execution, state, swept_names, period_s, limits):
             if pe > config.alignment_tolerance_m or re > config.alignment_tolerance_rad:
                 raise RuntimeError(f"whole trajectory grasp residual {pe} m, {re} rad")
             transform = swing(ss * arc)
-            obs = tuple(
-                replace(o, pose=transform * o.pose, linear_velocity=np.zeros(3), angular_velocity=np.zeros(3))
-                if o.name in moving
-                else replace(o, linear_velocity=np.zeros(3), angular_velocity=np.zeros(3))
-                for o in state.obstacles
-            )
-            failure, count = validate_samples(planner, [(sample, 0.0)], obs, held)
+            pose_updates = {i: transform * frozen_obstacles[i].pose for i in moving_indices}
+            failure, count = validation.validate([(sample, 0.0)], held, pose_updates=pose_updates)
             checks += count
             samples += 1
             if failure:

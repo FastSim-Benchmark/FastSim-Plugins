@@ -175,10 +175,10 @@ async def run_single_door_full_trajectory(
                 await capture.prepare(lease)
                 host._validate_tree_holds(observed_view, target.entity_id, declaration.motion.lock_joints)
                 measured = await host._run_retained_thread(
-                    f"whole-door-guard-state:{ordinal}", capture.state, observed_view)
+                    f"whole-door-guard-state:{ordinal}", capture.grasp_observation, observed_view)
                 try:
                     check = await host._run_retained_thread(
-                        f"whole-door-guard:{ordinal}", monitor.observe, measured)
+                        f"whole-door-guard:{ordinal}", monitor.observe_grasp, measured)
                 except Exception as error:
                     host._publish("mission.revolute_door.full_guard_failed", {
                         "ordinal":ordinal, "sim_time_s":measured.timestamp, "error":str(error)})

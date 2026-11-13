@@ -26,7 +26,8 @@ class Harness:
                        position_units=('rad',),group='arm',controller_id='joint.passthrough@1',
                        command_space_id='joint.position@1')
         self._control_references=NS(positions=lambda *a:{'j':self.q+(.01 if self.corrupt_reference and self.chunks else 0.)})
-        self.capture=NS(swept_obstacle_names=('door',),state=lambda v:self.state(),physical_positions=dict,
+        self.capture=NS(swept_obstacle_names=('door',),state=lambda v:self.state(),
+                        grasp_observation=lambda v:self.state(),physical_positions=dict,
                         prepare=self._prepare_guard_capture)
         self.config=NS(dt=.1,alignment_tolerance_m=.002,alignment_tolerance_rad=.01,
                        full_trajectory_duration_s=20.,full_trajectory_knots=5)
@@ -45,6 +46,7 @@ class Harness:
                     angle=s.measured_angle,target=1.,tolerance=acceptance.SINGLE_GRASP_ANGLE_TOLERANCE,
                     radius=.5,config=cfg)
                 self.last={'terminal_ready':done,'sim_time_s':s.timestamp};return self.last
+            observe_grasp = observe
         monkeypatch.setattr(acceptance,'SingleGraspMonitor',Monitor)
         real_servo=terminal.FullDoorTerminalServo;h=self
         class Servo:

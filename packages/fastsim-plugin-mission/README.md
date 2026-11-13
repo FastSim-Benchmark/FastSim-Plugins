@@ -1416,6 +1416,18 @@ Keep the existing Mission Blueprint and `revolute_door` API. In the existing
 The duration defaults to `0.0`, so existing configurations retain their execution
 mode. This mode requires a single retained grasp without handoff or secondary EE.
 
+Dense playback validation prepares one context per captured scene. Frozen obstacle
+objects, bounds, collision pairs and contact permissions are reused; each sample
+updates only the exact hinge poses of door parts. All playback samples, native
+distance checks and rejection thresholds remain in force. The context is
+discarded after planning and is never reused across captures.
+
+During continuous execution, the retained-grasp monitor projects each fresh
+coherent capture to a distinct `SingleGraspObservation`, materializing only the
+selected contact geometry. Catalogue, robot alignment, scene pose/twist and
+grasp-state checks remain active; planning and terminal control still use
+the complete `WholeBodyState` scene. Monitoring frequency is unchanged.
+
 All path knots are optimized together. Native distance inequalities and
 horizontal base/door support envelopes guide avoidance; dense native 3-D sampled
 validation remains mandatory. The main trajectory is submitted continuously.

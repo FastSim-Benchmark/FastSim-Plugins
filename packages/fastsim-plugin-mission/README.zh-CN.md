@@ -1191,6 +1191,14 @@ python -m build
 `full_trajectory_knots: 61` 指定整条门角路径的节点数。此模式与流水/续行互斥，限于单手保持抓取、无交接的实验。
 接近把手与夹紧是准备动作；从抓稳到指定门角的路径全部求出并检查后，才提交一个连续 `ControlChunk`。
 
+密集播放验证为每次捕获建立独立上下文，复用冻结的障碍物对象、包围盒、碰撞对与接触豁免；
+每个采样点只更新门部件沿真实铰链旋转后的位姿。全部播放采样、原生距离检查和拒绝阈值继续生效。
+上下文在规划结束后丢弃，不跨捕获复用。
+
+连续执行期间，抓取监测将每次新鲜、一致的捕获投影为独立的 `SingleGraspObservation`，
+只构造所选接触几何的障碍物对象。目录、机器人对齐、场景位姿／速度与抓取检查继续生效；
+规划及末端控制仍使用包含完整场景的 `WholeBodyState`。监测频率保持不变。
+
 实现位于 `task/motions/full_door_trajectory.py` 和 `_single_door_full_trajectory.py`。
 所有节点的底盘、腰部、手臂关节坐标一起作为变量：以 TCP 沿铰链旋转的六维位姿误差为惩罚项，以全路径一阶/二阶差分为平滑代价，使用稀疏顺序 QP、关节限位和信赖域。
 这借鉴 [TrajOpt 的顺序凸优化思想](https://rll.berkeley.edu/trajopt/doc/sphinx_build/html/)，并非集成 TrajOpt 软件包。

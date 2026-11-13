@@ -35,6 +35,7 @@ from fastsim_plugin_mission.task.unisolver.backends.wholebody_qp.config import W
 from fastsim_plugin_mission.task.unisolver.core.models import Transform
 from fastsim_plugin_mission.task.unisolver.wholebody import WholeBodyState
 
+from .task.motions.single_grasp_acceptance import SingleGraspObservation
 from .task.planar import PlanarMapping
 
 
@@ -340,6 +341,16 @@ class WholeBodyCapture:
         return (("", mesh, pin.SE3.Identity()),)
 
     def state(self, view: PlanningCaptureView) -> WholeBodyState:
+        return cast(WholeBodyState, self._state(view, grasp_only=False))
+
+    def grasp_observation(self, view: PlanningCaptureView) -> SingleGraspObservation:
+        """Project a full coherent capture onto the retained-grasp monitor inputs."""
+        if (self.motion.handoff is not None or self.motion.secondary_ee is not None
+                or self.motion.contact.mode != "grasp"):
+            raise PluginContractError("grasp observation requires one retained grasp without handoff")
+        return cast(SingleGraspObservation, self._state(view, grasp_only=True))
+
+    def _state(self, view: PlanningCaptureView, *, grasp_only: bool) -> WholeBodyState | SingleGraspObservation:
         import numpy as np
         import pinocchio as pin
 
@@ -554,6 +565,15 @@ class WholeBodyCapture:
             )
             if entry.entity_id in self._robot_collision_exempt_entities:
                 allowed = model_frames
+            if grasp_only and entry.geometry_id != self.motion.contact.geometry:
+                # Keep the coherent pose/twist and catalogue checks above. The
+                # monitor consumes only the selected contact collider; do not
+                # allocate an unrelated collision-planning scene for it.
+                if not np.isfinite((model_from_world * world_pose).homogeneous).all():
+                    raise PluginContractError("wholebody obstacle transform must be finite")
+                if not np.isfinite([linear, angular]).all():
+                    raise PluginContractError("wholebody obstacle velocities must be finite")
+                continue
             parts = self._obstacle_parts(
                 entry, world_pose, model_from_world, linear, angular, frozenset(allowed),
                 None if full_scene or entry.geometry_id in {
@@ -564,6 +584,12 @@ class WholeBodyCapture:
             obstacles.extend(parts)
             if entry.entity_id == self.door_entity and entry.link_id in swept_links:
                 swept_names.extend(item.name for item in parts)
+        if grasp_only:
+            return SingleGraspObservation(
+                positions, view.observation_ref.sim_time_s, door_state.positions[index],
+                root, hinge, hinge.rotation @ np.asarray(joint.axis_xyz),
+                link_pose(door_link.link_id), tuple(obstacles),
+            )
         self.swept_obstacle_names = tuple(swept_names)
         return WholeBodyState(
             positions,

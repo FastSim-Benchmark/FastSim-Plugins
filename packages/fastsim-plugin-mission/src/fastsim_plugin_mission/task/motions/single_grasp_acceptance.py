@@ -1,11 +1,26 @@
 """Shared measured acceptance for pipelined and whole-trajectory opening."""
 from dataclasses import dataclass
 import math
+from typing import Any
 
 SINGLE_GRASP_ANGLE_TOLERANCE = math.radians(1.0)
 # Opening accuracy and stationary-window motion are independent requirements.
 # Widening the accepted final angle must not also admit a less stable door.
 SINGLE_GRASP_STABILITY_ANGLE_TOLERANCE = 0.005
+
+
+@dataclass(frozen=True)
+class SingleGraspObservation:
+    """Measured grasp inputs only; never a complete collision-planning scene."""
+
+    positions: dict[str, float]
+    timestamp: float
+    measured_angle: float
+    world_from_model: Any
+    hinge_pose: Any
+    hinge_axis: Any
+    door_pose: Any
+    contact_obstacles: tuple[Any, ...]
 
 
 def validate_grasp_observation(contact, inclination_dot, grasp_error, config):
@@ -61,7 +76,13 @@ class SingleGraspMonitor:
         self.ee_in_door = None
         self.observe(state)
 
-    def observe(self, state):
+    def observe(self, state: Any) -> dict[str, Any] | None:
+        return self._observe(state, state.obstacles)
+
+    def observe_grasp(self, observation: SingleGraspObservation) -> dict[str, Any] | None:
+        return self._observe(observation, observation.contact_obstacles)
+
+    def _observe(self, state: Any, contact_obstacles: tuple[Any, ...]) -> dict[str, Any] | None:
         import numpy as np
         if self.timestamp is not None and state.timestamp <= self.timestamp:
             return None  # A repeated capture is not another fresh observation.
@@ -77,7 +98,7 @@ class SingleGraspMonitor:
             self.ee_in_door = door.actInv(current.translation)
         reference = door.act(self.ee_in_door)
         error = float(np.linalg.norm(current.translation-reference))
-        contact = self.witness.observe(state.obstacles)
+        contact = self.witness.observe(contact_obstacles)
         dot = float(axis @ (current.rotation @ self.hinge_in_tool))
         validate_grasp_observation(contact, dot, error, self.config)
         radius = float(np.linalg.norm(np.cross(axis, reference-hinge.translation)))

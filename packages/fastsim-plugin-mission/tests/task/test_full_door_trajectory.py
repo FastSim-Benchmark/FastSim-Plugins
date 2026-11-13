@@ -69,3 +69,32 @@ def test_iteration_budget_defers_to_dense_validation_without_velocity_gate(singl
     else:
         with pytest.raises(RuntimeError,match='whole trajectory grasp residual'):
             module.build_full_door_plan(execution,state,('door-shape',),1/30,{})
+
+
+def test_full_path_freezes_scene_once_without_changing_input(request, monkeypatch):
+    from dataclasses import replace
+
+    import coal
+    import pinocchio as pin
+    from fastsim_wholebody_qp import Obstacle
+
+    from fastsim_plugin_mission.task.motions import full_door_trajectory as module
+
+    _, execution, state, _ = request.getfixturevalue("single_grasp")
+    execution.config = replace(execution.config, full_trajectory_knots=5, full_trajectory_duration_s=1.)
+    execution.motion = replace(execution.motion, door=replace(execution.motion.door, target_angle_rad=.001))
+    obstacles = tuple(Obstacle(name=name, shape=coal.Sphere(.1),
+                               pose=pin.SE3(np.eye(3), np.array([x, 50., 0.])),
+                               linear_velocity=np.array([.002, 0., 0.]))
+                      for name, x in [('door-shape', 50.), ('static', 60.)])
+    state = replace(state, obstacles=obstacles)
+    replaced = []
+    def counted(value, **changes):
+        replaced.append(value)
+        return replace(value, **changes)
+    monkeypatch.setattr(module, 'replace', counted)
+    plan = module.build_full_door_plan(execution, state, ('door-shape',), 1/30, {})
+    assert plan.diagnostics['collision_samples'] >= 61
+    assert len(replaced) == len(obstacles)
+    for obstacle in obstacles:
+        np.testing.assert_array_equal(obstacle.linear_velocity, [.002, 0., 0.])
