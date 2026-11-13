@@ -13,6 +13,13 @@ FastSim-WholeBodyQP library owns Pinocchio, Coal, Pink and OSQP; Mission owns sc
 capture, resource leases, physical bindings, control submission and cancellation.
 No changes to the FastSim or UniRoboSim implementation are required.
 
+For a single `contact.mode: push` Motion without handoff, a fresh measured
+completed door angle ends the Motion without another movement command. The panel
+may separate from the pushing finger at its stop. This terminal separation does
+not relax contact requirements before completion, penetration checks, admitted
+geometry, contact direction, or timestamp freshness. Grasp and handoff behavior
+are unchanged.
+
 ## Held-object collision exemptions
 
 Add this field to the `revolute_door` Motion that opens the door while carrying an object:
@@ -2418,3 +2425,15 @@ intersect the ball; they never select by centroid alone. Far-field
 minimum-distance diagnostics are consequently absent from the numerical result.
 The legacy fixed 1 m window is not a guarantee for arbitrary arm
 reach or high-speed obstacles approaching between control updates.
+
+### Per-motion execution selection
+
+`revolute_door.execution_mode` accepts `solver_default` (the default),
+`full_trajectory`, or `incremental`. Omission preserves existing solver dispatch.
+Set `full_trajectory` on a single retained-grasp opening and `incremental` on a
+push closing to share one solver constructor with `full_trajectory_duration_s: 20.0`
+and `full_trajectory_knots: 61`. Explicit full mode requires positive duration,
+no secondary target, handoff, or external release. Explicit modes reject pipeline
+and continuation settings. Incremental selection changes only this Motion's
+execution dispatch; shared constructor, joint locks, limits, collision checks,
+contact tolerances and physical parameters remain unchanged.

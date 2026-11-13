@@ -11,6 +11,11 @@
 仓库负责 Pinocchio、Coal、Pink 和 OSQP；Mission 负责场景捕获、资源租约、物理
 绑定、控制提交和取消，不需要修改 FastSim 或 UniRoboSim 的底层实现。
 
+无交接的单手 `contact.mode: push` Motion 在新鲜实测门角满足完成条件后结束，
+不再下发移动命令。门板抵达终点时可以与推门手指自然分离；这种终态分离不放宽
+完成前的接触要求、穿透检查、几何准入、接触方向或时间戳新鲜性检查。
+抓握和交接行为保持不变。
+
 ## 手持物体与机器人的碰撞豁免
 
 在需要持物开门的 `revolute_door` Motion 中添加：
@@ -1650,3 +1655,14 @@ CUDA，尚未实现 AMD/Metal GPU 后端；兼容范围见[Warp 1.13 官方矩�
 与球相交的 mesh 都整体保留，不仅按质心筛选。
 数值结果不再包含远场障碍的最小距离诊断。旧策略固定 1 m 的窗口不保证覆盖任意
 臂展或控制更新间高速接近的障碍。
+
+### 按 Motion 选择执行模式
+
+`revolute_door.execution_mode` 支持 `solver_default`（默认）、
+`full_trajectory` 和 `incremental`；省略时保留原求解器分派行为。
+可给单手保持抓握的开门动作设置 `full_trajectory`，给推门关闭动作设置
+`incremental`，共同使用配置了 `full_trajectory_duration_s: 20.0`、
+`full_trajectory_knots: 61` 的同一个求解器构造。显式整段模式要求正时长，
+不允许辅助目标、交接或外部松手；显式模式不允许同时配置 pipeline 或 continuation。
+逐步模式只改变当前 Motion 的执行分派，不改变共享构造、关节锁定、限位、
+碰撞检查、接触容差或物理参数。

@@ -5341,15 +5341,28 @@ class MissionPlugin:
                         selected_pose_candidate=selected_pose_candidate,
                     )
 
-                result = await client.control.joints(
-                    trajectory.position,
-                    source=source,
-                    dt=trajectory_dt,
-                    expected_motion_entities=(target.entity_id,),
-                    wait_until_settled=True,
-                    timeout=self._motion_timeout_s,
-                )
+                reference_session = self._session
+                # A Lula-only Mission can use the public client before this
+                # plugin opens its own QP/cuRobo session. There is no earlier
+                # owned drive reference to replace in that case.
+                reference_scope = (None if reference_session is None else (
+                    planning.run_id, planning.generation, reference_session.session_id, target.entity_id))
+                try:
+                    result = await client.control.joints(
+                        trajectory.position,
+                        source=source,
+                        dt=trajectory_dt,
+                        expected_motion_entities=(target.entity_id,),
+                        wait_until_settled=True,
+                        timeout=self._motion_timeout_s,
+                    )
+                except BaseException:
+                    if reference_scope is not None:
+                        self._control_references.forget_positions(*reference_scope, target.joint_ids)
+                    raise
                 if not result.ok:
+                    if reference_scope is not None and getattr(result.raw.terminal, "applied_frames", None) != 0:
+                        self._control_references.forget_positions(*reference_scope, target.joint_ids)
                     message = (
                         f"Mission Lula Motion {motion.name!r} capture/control remained stale: {result.message}"
                         if result.status is PluginControlStatus.CAPTURE_STALE
@@ -5365,10 +5378,28 @@ class MissionPlugin:
                         raise failure
                     if not self._accepts_controller_settle_timeout(result.raw.terminal):
                         raise failure
-                control_observation = self._require_controller_convergence(
-                    result.raw.terminal,
-                    motion_name=motion.name,
-                )
+                try:
+                    terminal = result.raw.terminal
+                    control_observation = self._require_controller_convergence(terminal, motion_name=motion.name)
+                    if self._session is not reference_session:
+                        raise PluginContractError("Lula drive reference lost its owned session")
+                    if reference_scope is not None and (terminal is None
+                            or any(isinstance(value, bool) or not isinstance(value, int)
+                                   for value in (getattr(terminal, "planned_frames", None),
+                                                 getattr(terminal, "applied_frames", None)))
+                            or terminal.planned_frames != len(trajectory.position)
+                            or terminal.applied_frames != terminal.planned_frames
+                            or control_observation.run_id != planning.run_id
+                            or control_observation.generation != planning.generation):
+                        raise PluginContractError("Lula drive reference requires complete owned frame application")
+                    if reference_scope is not None:
+                        self._control_references.record_completed_positions(
+                            *reference_scope, dict(zip(target.joint_ids, trajectory.position[-1], strict=True)),
+                        )
+                except BaseException:
+                    if reference_scope is not None:
+                        self._control_references.forget_positions(*reference_scope, target.joint_ids)
+                    raise
                 self._world_capture_evidence.append(evidence)
                 self._publish_lula_capture_completed(
                     evidence,
@@ -6097,6 +6128,11 @@ class MissionPlugin:
         config = declaration.config
         if not isinstance(config, WholeBodyQPConfig) or declaration.motion is None:
             raise PluginContractError("revolute_door requires a numeric WholeBodyQP profile")
+        from .task.motions.door_execution_mode import door_execution_config
+
+        config = door_execution_config(
+            config, motion, external_release=self._external_door_release(motion) is not None,
+        )
         config = replace(
             config,
             held_joints=declaration.motion.lock_joints,

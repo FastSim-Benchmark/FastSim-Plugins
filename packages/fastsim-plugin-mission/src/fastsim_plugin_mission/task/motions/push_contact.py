@@ -11,7 +11,9 @@ class PanelPushContact:
         self.side: Any = None
         self.diagnostics: dict[str, Any] = {}
 
-    def observe(self, obstacles: Any, hinge: Any, axis: Any, direction: float) -> tuple[Any, Any]:
+    def observe(
+        self, obstacles: Any, hinge: Any, axis: Any, direction: float, *, require_contact: bool = True,
+    ) -> tuple[Any, Any]:
         import coal
         import numpy as np
         from fastsim_wholebody_qp.model import transform
@@ -47,7 +49,7 @@ class PanelPushContact:
         if not candidates:
             raise RuntimeError("panel push has no contact with a lever in the requested direction")
         gap, frame, point, surface, side = min(candidates, key=lambda item: abs(item[0]))
-        if gap > self.tolerance:
+        if require_contact and gap > self.tolerance:
             raise RuntimeError(f"panel push lost contact: {gap:.6f} m")
         if self.side is None:
             self.side = side.copy()

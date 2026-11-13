@@ -185,6 +185,9 @@ def _decode_motion(value: object, path: str) -> MotionConfig:
                 kind=motion_kind,
                 robot=robot,
                 solver_profile=solver_profile,
+                execution_mode=as_non_empty_string(
+                    mapping.get("execution_mode", "solver_default"), child_path(path, "execution_mode"),
+                ),
                 robot_collision_exempt_objects=tuple(as_sequence(
                     mapping.get("robot_collision_exempt_objects", []),
                     child_path(path, "robot_collision_exempt_objects"),
@@ -393,6 +396,8 @@ def encode_motion(value: MotionConfig) -> dict[str, object]:
     if isinstance(value, RevoluteDoorMotion):
         door = asdict(replace(value, constraints=None))
         del door["constraints"]
+        if value.execution_mode == "solver_default":
+            del door["execution_mode"]
         if value.constraints is not None:
             door["constraints"] = value.constraints.to_dict()
         door["kind"] = value.kind.value

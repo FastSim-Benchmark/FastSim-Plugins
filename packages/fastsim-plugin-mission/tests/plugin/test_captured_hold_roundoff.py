@@ -230,7 +230,8 @@ def test_lula_real_entry_binds_the_same_numeric_hold_to_configuration_and_reques
         async def control(path, **_kwargs):
             paths.append(path)
             return NS(ok=True, raw=NS(terminal=NS(status=ChunkStatus.SUCCEEDED,
-                      reason_code="control.controller_converged", final_observation=planning.observation_ref)))
+                      reason_code="control.controller_converged", final_observation=planning.observation_ref,
+                      planned_frames=len(path), applied_frames=len(path), applied_batches=1)))
 
         client = NS(capture=capture, control=NS(joints=control))
         motion = replace(_profiled_pose_motion("lift"), solver_profile="lula")

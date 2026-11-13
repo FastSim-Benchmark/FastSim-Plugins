@@ -185,6 +185,14 @@ repository. Install it first with `conda run -n isaac6 python -m pip install -e
 from the Plugins repository root. It supplies persistent FK/IK and Cartesian
 waypoints; the native Lula c-space trajectory generator remains resident.
 
+When a Lula path follows cuRobo in the same Mission, its fully applied,
+converged endpoint replaces that session's previous drive targets. A following
+door QP therefore starts from the contact command rather than an older approach
+command. Partial or ambiguous application invalidates only the affected owned
+references; a same-state plan that submits no command leaves references intact.
+Lula-only tasks do not need a separate QP session. This does not relax limits,
+collision checks, or controller convergence.
+
 Standard Actions accept minimal goals; custom Actions contain ordered Motion lists. Actions or Motions specify `robot` and `solver_profile`; Cartesian targets also specify `ee`. See [Action configuration](docs/reference/actions.md).
 
 `PoseMotion` and `JointMotion` support an optional [per-motion `hold_axis` parameter](docs/reference/axis-hold.md) to preserve a captured direction with free twist.

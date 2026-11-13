@@ -461,6 +461,7 @@ class RevoluteDoorMotion:
     active_hand_speed_rad_s: float | None = field(default=None, kw_only=True)
     # Explicit robot/object collision permission, scoped to this door motion.
     robot_collision_exempt_objects: tuple[str, ...] = field(default=(), kw_only=True)
+    execution_mode: str = field(default="solver_default", kw_only=True)
 
     constraints: MotionConstraints | None = field(default=None, kw_only=True)
 
@@ -477,6 +478,12 @@ class RevoluteDoorMotion:
         ):
             if not isinstance(getattr(self, name), expected):
                 raise TypeError(f"{name} must be a {expected.__name__}")
+        if self.execution_mode not in ("solver_default", "full_trajectory", "incremental"):
+            raise ValueError("execution_mode must be solver_default, full_trajectory or incremental")
+        if self.execution_mode == "full_trajectory" and (
+            self.contact.mode != "grasp" or self.handoff is not None or self.secondary_ee is not None
+        ):
+            raise ValueError("full_trajectory execution_mode requires one retained grasp without handoff")
         objects = self.robot_collision_exempt_objects
         if not isinstance(objects, (tuple, list)) or any(
             not isinstance(name, str) or not name or name != name.strip() for name in objects

@@ -108,8 +108,9 @@ def test_wholebody_recaptures_before_solving_and_closes_each_attempt(monkeypatch
      ("preflight-publication-failed", "handoff"),
      ("policy-failed", "handoff")])
 @pytest.mark.parametrize("with_reference", [False, True])
+@pytest.mark.parametrize("explicit_incremental", [False, True])
 def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
-    monkeypatch, tmp_path, outcome, mode, with_reference,
+    monkeypatch, tmp_path, outcome, mode, with_reference, explicit_incremental,
 ):
     secondary, handoff = mode in ("secondary", "handoff"), mode == "handoff"
     async def run():
@@ -214,6 +215,7 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
             def __init__(self, config, motion, robot_entity, door_entity, reference_link):
                 assert reference_link == "base"
                 assert not hasattr(config, "reference_link")
+                assert config.full_trajectory_duration_s == 0.
 
             async def prepare(self, source):
                 assert source is lease
@@ -389,7 +391,8 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
         )
         plugin._solver_configuration = TaskSolverConfiguration((TaskSolverBackend(
             "door_qp", "wholebody_qp", TaskSolverRole.WHOLEBODY,
-            WholeBodyQPConfig("robot.urdf", "right", dt=0.1),
+            WholeBodyQPConfig("robot.urdf", "right", dt=0.1,
+                              full_trajectory_duration_s=20. if explicit_incremental else 0.),
             robot_reference_link="base",
             robot_model=robot_model,
             motion=NumericMotionProfile((), {"velocity": velocity_limits}),
@@ -410,6 +413,8 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
             return execution
         monkeypatch.setattr(door_execution, "RevoluteDoorExecution", create_execution)
         data = document()
+        if explicit_incremental:
+            data["execution_mode"] = "incremental"
         if mode == "carrying":
             data["robot_collision_exempt_objects"] = ["milk"]
         if secondary:

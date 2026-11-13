@@ -206,6 +206,12 @@ cuRobo 附着物 attach/detach 同步与手臂规划使用相同的平面底盘�
 再安装 `./packages/fastsim-plugin-mission[kinematics]`。该库提供常驻 FK/IK 和笛卡尔
 路径采样，原生 Lula 关节轨迹生成器也保持常驻。
 
+同一 Mission 中 cuRobo 之后的 Lula 路径，在全部帧应用并收敛后，会用末帧目标更新
+该会话保存的驱动目标；后续门 QP 因而沿用接触指令，而不是更早的接近指令。
+部分应用或无法确认应用结果时，仅清除受影响的本会话引用；未提交指令的同状态
+规划保留原引用。仅使用 Lula 的任务不需要额外开启 QP 会话。此行为不放宽限位、
+碰撞检查或控制到位判定。
+
 三层机器人配置与共享 cuRobo 生命周期见 [机器人配置资产](docs/reference/robot-configuration.zh-CN.md)。
 
 `PoseMotion` 与 `JointMotion` 支持可选的[每次运动 `hold_axis` 参数](docs/reference/axis-hold.zh-CN.md)，保持捕获的轴向并允许绕轴旋转。

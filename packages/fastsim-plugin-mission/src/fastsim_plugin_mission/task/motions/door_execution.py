@@ -149,7 +149,9 @@ class RevoluteDoorExecution:
     ) -> None:
         from .obstacle_window import BaseObstacleWindow
         from .robot_obstacle_window import RobotObstacleWindow
+        from .door_execution_mode import door_execution_config
 
+        config = door_execution_config(config, motion, external_release=external_release)
         self._obstacle_window = BaseObstacleWindow()
         self._robot_obstacle_window = RobotObstacleWindow()
         self._revalidate_after_planning = revalidate_after_planning
@@ -2134,9 +2136,17 @@ class RevoluteDoorExecution:
         reference_point = door.act(self.ee_in_door)
         grasp_error = float(np.linalg.norm(current_tip - reference_point))
         if self.push_contact is not None:
-            current_tip, reference_point = self.push_contact.observe(
-                state.obstacles, hinge, axis, self.goal.direction,
-            )
+            if self.goal.done and self.handoff is None and not self.serial_handoff:
+                # A freshly measured completed push issues no further command.
+                # The panel may separate at its stop; still check penetration,
+                # admitted geometry and the direction of unilateral contact.
+                current_tip, reference_point = self.push_contact.observe(
+                    state.obstacles, hinge, axis, self.goal.direction, require_contact=False,
+                )
+            else:
+                current_tip, reference_point = self.push_contact.observe(
+                    state.obstacles, hinge, axis, self.goal.direction,
+                )
             local_tip = current.actInv(current_tip)
             grasp_error = float(np.linalg.norm(current_tip - reference_point))
         self.diagnostics = {
