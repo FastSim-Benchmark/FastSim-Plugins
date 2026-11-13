@@ -4,7 +4,9 @@ Grasp succeeds only after the object moves from its initial root position,
 waits through the configured transition, and maintains a stable gripper-relative
 pose for the required interval. Lift-aware specifications additionally require
 continuous world-Z elevation above the initial observed object root height.
-Linear velocity is not a trigger or criterion.
+Linear velocity is not a trigger or criterion. The explicit lift_once/1 opt-in
+latches success on the first above-threshold lift without a stable-pose interval;
+the default detector keeps its former transition and stability requirements.
 """
 
 from __future__ import annotations
@@ -88,7 +90,10 @@ def _rotation_distance(a, b):
 class GraspMotionDetector:
     """Observe object translation followed by stable relative pose."""
 
-    def __init__(self, config: GraspMotionConfig):
+    def __init__(self, config: GraspMotionConfig, *, lift_only: bool = False):
+        if type(lift_only) is not bool or (lift_only and config.minimum_lift_m <= 0):
+            raise ValueError("lift-only grasp requires a positive lift threshold")
+        self.lift_only = lift_only
         self.config = config
         self.state = "waiting_for_motion"
         self.previous_time = None
@@ -145,6 +150,18 @@ class GraspMotionDetector:
             return self._result(displacement_m=displacement, lift_m=lift,
                                 minimum_lift_m=self.config.minimum_lift_m,
                                 reason="sustained_lift_not_observed")
+        if self.lift_only:
+            # Capture one pose for subsequent payload-navigation admission.
+            # This does not wait for, or impose, relative-pose stability on pick.
+            self.reference = _relative(gripper, obj)
+            if self.reference is None:
+                self.state = "failed"
+                return self._result(reason="invalid_quaternion", displacement_m=displacement)
+            self.motion_time = self.t0 = now
+            self.state = "passed"
+            return self._result(displacement_m=displacement, lift_m=lift,
+                                minimum_lift_m=self.config.minimum_lift_m,
+                                completion_policy="lift_once/1", stability_required=False)
         if self.state == "waiting_for_lift":
             self.state = "waiting_for_motion"
         if self.state == "waiting_for_motion" and displacement >= self.config.motion_position_threshold_m:

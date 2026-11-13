@@ -199,16 +199,16 @@ class AtomicEvaluator:
                     # rule. Missing values must retain the former defaults.
                     rule.setdefault("position_tolerance_m", .010)
                     rule.setdefault("rotation_tolerance_rad", math.radians(5))
-                elif atom["grasp_policy"] not in ("relative_stability/2", "lifted_relative_stability/1"):
+                elif atom["grasp_policy"] not in ("relative_stability/2", "lifted_relative_stability/1", "lift_once/1"):
                     raise ValueError("Unsupported grasp policy: " + key)
-                if atom.get("grasp_policy") == "lifted_relative_stability/1" and rule.get("minimum_lift_m", 0) <= 0:
+                if atom.get("grasp_policy") in ("lifted_relative_stability/1", "lift_once/1") and rule.get("minimum_lift_m", 0) <= 0:
                     raise ValueError("Lift-aware grasp requires positive minimum_lift_m: " + key)
-                if atom.get("grasp_policy") != "lifted_relative_stability/1" and rule.get("minimum_lift_m", 0) != 0:
+                if atom.get("grasp_policy") not in ("lifted_relative_stability/1", "lift_once/1") and rule.get("minimum_lift_m", 0) != 0:
                     raise ValueError("Lift requirement needs versioned lift-aware grasp policy: " + key)
                 state["detector"] = GraspMotionDetector(
                     GraspMotionConfig(
                         atom["object_entity_id"], atom["robot_entity_id"], links[0].link_id, **rule
-                    )
+                    ), lift_only=atom.get("grasp_policy") == "lift_once/1"
                 )
                 continue
             if atom["kind"] == "place":
@@ -370,7 +370,7 @@ class AtomicEvaluator:
                         state.setdefault('grasp_retry_history', []).append(dict(
                             previous_ordinal=state.get('observed_grasp_attempt'),
                             metrics=deepcopy(state['detector'].last_result), errors=sorted(state['errors'])))
-                        state['detector'] = GraspMotionDetector(state['detector'].config)
+                        state['detector'] = GraspMotionDetector(state['detector'].config, lift_only=state['detector'].lift_only)
                         state['observed_grasp_attempt'] = watch['ordinal']
                         state['attempt_ended'] = False
                         state['errors'].clear()
@@ -643,7 +643,7 @@ class AtomicEvaluator:
         # Reaching a placement target by sliding cannot substitute for measured
         # sustained lift under the new grasp standard. Frozen policies retain
         # their former alternative placement proof.
-        if grasp["atom"].get("grasp_policy") == "lifted_relative_stability/1":
+        if grasp["atom"].get("grasp_policy") in ("lifted_relative_stability/1", "lift_once/1"):
             return
         if grasp["completion"] is not None:
             return
