@@ -64,6 +64,12 @@ checks its playback segments. No failed planning prefix is executed. Velocity
 limits come from the admitted motion; acceleration and jerk limits come from
 the robot construction. Complete timing limits are required. A fresh revalidated
 capture is required after planning and before each sealed control submission.
+The first fresh execution capture establishes measured separation history;
+uncommanded drift during planning is checked again against the same 2 mm ceiling
+and all ordinary collision constraints. The frozen path remains certified
+separately. Every proposed segment is checked from measured state and the
+acknowledged reference. Once measured execution starts, recapture or a rejected
+unapplied reference never resets its separation history.
 Applied references are tracked; only a rejection proven to have applied zero
 frames permits a bounded recapture and retry. Partial or unknown application,
 cancellation and changes to acknowledged references terminate this Motion.

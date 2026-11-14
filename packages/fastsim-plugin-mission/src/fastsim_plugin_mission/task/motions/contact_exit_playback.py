@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from .bounded_frame_plan import BoundedFramePlanner
+from .contact_exit_guard import UnilateralContactGuard
 from .contact_exit_plan import ContactExitPlan
 
 
@@ -15,6 +16,7 @@ class ContactExitPlayback:
         self.robot = plan.timed.robot
         self.planner = BoundedFramePlanner(self.robot, None, config)
         self.measured_guard = plan.geometry.start_guard(plan.timed.configurations[0])
+        self._measured_started = False
         self._pending: Any = None
         self._final_wait_since: float | None = None
         self.position_error_m: float | None = None
@@ -49,7 +51,18 @@ class ContactExitPlayback:
         if self._pending is not None:
             raise RuntimeError('contact exit reference still awaits physical acknowledgement')
         actual = self.robot.validate_configuration(state.q).copy()
-        self.measured_guard.validate(self.plan.geometry.distances(actual, state.obstacles))
+        distances = self.plan.geometry.distances(actual, state.obstacles)
+        if not self._measured_started:
+            # Planning checked a frozen world before any control submission.
+            # Start measured history at the fresh execution capture, retaining
+            # the same penetration ceiling and complete collision inventory.
+            self.measured_guard = UnilateralContactGuard(
+                distances, self.plan.geometry.contacts,
+                minimum_clearance_m=self.plan.geometry.clearance,
+            )
+            self._measured_started = True
+        else:
+            self.measured_guard.validate(distances)
         checkpoint = self.plan.timed._command_checkpoint()
         try:
             candidate = self.plan.timed._advance(
