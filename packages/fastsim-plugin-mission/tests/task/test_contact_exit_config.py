@@ -5,7 +5,7 @@ from dataclasses import FrozenInstanceError, replace
 import pytest
 
 from fastsim_plugin_mission.task.errors import ConfigurationError
-from fastsim_plugin_mission.task.motions import ContactExit, decode_motion, encode_motion
+from fastsim_plugin_mission.task.motions import ContactExit, ContactExitContact, decode_motion, encode_motion
 from fastsim_plugin_mission.task.motions.contact_exit_config import MAX_CONTACT_PENETRATION_M
 
 
@@ -91,3 +91,49 @@ def test_contact_exit_cannot_be_accepted_as_another_motion_kind(kind):
     raw["kind"] = kind
     with pytest.raises(ConfigurationError):
         decode_motion(raw, "$")
+
+
+def test_additional_contacts_roundtrip_owns_immutable_per_geometry_frames():
+    raw = document()
+    raw['contact_exit']['additional_contacts'] = [
+        {'geometry': 'Button1', 'robot_frames': ['finger_tip']},
+        {'geometry': 'Handle', 'robot_frames': ['finger_side']},
+    ]
+    motion = decode_motion(raw, '$')
+    assert motion.contact_exit.additional_contacts == (
+        ContactExitContact('Button1', ('finger_tip',)), ContactExitContact('Handle', ('finger_side',)))
+    assert len(motion.contact_exit.contacts) == 3
+    assert encode_motion(motion)['contact_exit'] == raw['contact_exit']
+    assert decode_motion(encode_motion(motion), '$') == motion
+    raw['contact_exit']['additional_contacts'][0]['robot_frames'].append('not-declared')
+    assert motion.contact_exit.additional_contacts[0].robot_frames == ('finger_tip',)
+
+
+def test_empty_additional_contacts_preserves_original_encoding():
+    raw = document()
+    original = decode_motion(raw, '$')
+    raw['contact_exit']['additional_contacts'] = []
+    assert decode_motion(raw, '$') == original
+    assert 'additional_contacts' not in encode_motion(original)['contact_exit']
+
+
+@pytest.mark.parametrize('extra', [
+    None, True, 'Body', [{}], [{'geometry': 'Body'}],
+    [{'geometry': 'Body', 'robot_frames': []}],
+    [{'geometry': 'Body', 'robot_frames': [' finger']}],
+    [{'geometry': 'Body', 'robot_frames': ['a', 'a']}],
+    [{'geometry': 'Body', 'robot_frames': ['a'], 'object': 'another-object'}],
+    [{'geometry': 'Microwave003_Body', 'robot_frames': ['another-finger']}],
+    [{'geometry': 'Body', 'robot_frames': ['a']}, {'geometry': 'Body', 'robot_frames': ['b']}],
+])
+def test_invalid_or_duplicate_additional_contacts_refused(extra):
+    raw = document()
+    raw['contact_exit']['additional_contacts'] = extra
+    with pytest.raises(ConfigurationError):
+        decode_motion(raw, '$')
+
+
+@pytest.mark.parametrize('extra', [[], ({'geometry': 'Body', 'robot_frames': ('a',)},)])
+def test_direct_construction_rejects_mutable_or_untyped_additional_contacts(extra):
+    with pytest.raises(ValueError, match='additional_contacts'):
+        ContactExit('microwave', 'Button', ('a',), additional_contacts=extra)

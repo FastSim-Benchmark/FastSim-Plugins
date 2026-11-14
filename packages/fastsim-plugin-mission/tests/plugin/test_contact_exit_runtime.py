@@ -1,5 +1,6 @@
 """Host transactions use a complete native path and fresh measured captures."""
 import asyncio
+from dataclasses import replace
 from types import SimpleNamespace as NS
 
 import numpy as np
@@ -12,6 +13,21 @@ from tests.task.test_bounded_frame_plan import factory as _factory
 from tests.task.test_contact_exit_plan import context
 
 factory = _factory
+
+
+def test_host_forwards_each_declared_geometry_to_the_native_complete_plan(monkeypatch,factory):
+    h=Harness(monkeypatch,factory)
+    original=h.capture.state
+    def state(view):
+        value=original(view)
+        body=replace(value.obstacles[0],name='body')
+        value.obstacles=(*value.obstacles,body)
+        value.contact_obstacle_names=('button','body')
+        value.contact_bindings=(('button',('tool_a',)),('body',('tool_a',)))
+        return value
+    h.capture.state=state
+    asyncio.run(h.run())
+    assert h.submits>0 and 'mission.contact_exit.planned' in h.events
 
 
 class Harness:
@@ -51,7 +67,8 @@ class Harness:
         self.capture = NS(robot=robot, physical_positions=dict, solver_positions=dict)
         def state(view):
             return NS(positions=robot.positions(self.q), q=self.q.copy(), root=pin.SE3.Identity(),
-                      obstacles=(button,), contact_obstacle_names=('button',), sim_time_s=self.captures*.05)
+                      obstacles=(button,), contact_obstacle_names=('button',), sim_time_s=self.captures*.05,
+                      contact_bindings=(('button', ('tool_a',)),))
         self.capture.state = state
         monkeypatch.setattr(runtime, 'ContactExitCapture', lambda *a: self.capture)
         # The existing Host builder/executor has its own public-contract tests;

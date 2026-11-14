@@ -9,6 +9,10 @@
 单手逐步推门 Motion 可通过 `push_retreat_distance_m`（默认 `0`）启用实测退离。
 详见[门交互契约](docs/reference/revolute-door-motion.zh-CN.md#推门完成后的可选退离)。
 
+普通位姿 Motion 可选择[显式 QP 接触退离](docs/reference/contact-exit-motion.zh-CN.md)。
+可选 `additional_contacts` 在同一对象上逐项声明几何与机器人连杆配对，保留固定 2mm
+穿入上限及其他全部碰撞检查。
+
 ## 从 OSS 生产场景运行模型评测
 
 使用单份模型入口的新部署，请先阅读[统一 RPL 模型推理与评测](src/fastsim_plugin_mission/evaluation/RPL_SINGLE_ENTRY.zh-CN.md)，

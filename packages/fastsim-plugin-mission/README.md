@@ -24,6 +24,10 @@ then recapture and replan after intermediate completion. Existing motions retain
 Single-hand incremental push motions can opt into a measured retreat with
 `push_retreat_distance_m` (default `0`). See the [door motion contract](docs/reference/revolute-door-motion.md#optional-retreat-after-a-completed-push).
 
+Ordinary pose motions can opt into an [explicit QP contact exit](docs/reference/contact-exit-motion.md).
+Optional `additional_contacts` declares separate geometry/frame pairs on the same
+object while retaining the fixed 2 mm penetration ceiling and all other collision checks.
+
 ## Evaluate production scenes from OSS
 
 Start with the [unified RPL model entry guide](src/fastsim_plugin_mission/evaluation/RPL_SINGLE_ENTRY.zh-CN.md)

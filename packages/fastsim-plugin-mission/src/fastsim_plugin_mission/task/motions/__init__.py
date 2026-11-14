@@ -8,7 +8,7 @@ from fastsim_plugin_mission.task.motions.codec import (
     encode_motion_slot,
 )
 from fastsim_plugin_mission.task.motions.constraints import MotionConstraints
-from fastsim_plugin_mission.task.motions.contact_exit_config import ContactExit
+from fastsim_plugin_mission.task.motions.contact_exit_config import ContactExit, ContactExitContact
 from fastsim_plugin_mission.task.motions.models import (
     AttachmentOperation,
     CuroboAttachmentMotion,
@@ -31,6 +31,7 @@ __all__ = [
     "AttachmentOperation",
     "AxisHold",
     "ContactExit",
+    "ContactExitContact",
     "CuroboAttachmentMotion",
     "DoorContact",
     "DoorHandoff",

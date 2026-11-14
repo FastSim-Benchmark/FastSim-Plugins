@@ -23,12 +23,19 @@ contact_exit:
   object: microwave
   geometry: captured-collision-geometry-id
   robot_frames: [finger_collision_link]
+  additional_contacts: # 可选，默认 []
+    - geometry: captured-second-geometry-id
+      robot_frames: [second_finger_collision_link]
 ```
 
 示例坐标、几何 ID 和连杆名仅作说明。应从公开场景目录取得准确的碰撞几何 ID 及所属对象，
 并指定机器人模型中具有碰撞几何的连杆。整个对象、复合碰撞体、未建模连杆或持物附件都不构成
-隐含接触许可。每个 Motion 仅支持指定一个场景碰撞体；其他环境和自碰撞仍执行原检查，
-不能为掩盖意外碰撞而追加接触对象。
+隐含接触许可。`geometry` 和 `robot_frames` 保留原单碰撞体行为；可选 `additional_contacts`
+逐项声明同一 `object` 所属的其他精确非复合几何。每项分别指定自己的 `geometry` 和
+`robot_frames`，不同项之间不作笛卡尔积。重复几何、其他对象和未建模碰撞连杆均拒绝。
+省略或空列表保留原编码及行为。按钮靠近壳体时应逐项声明实测近接触对，声明按钮不会允许
+接触壳体或把手。其他环境及自碰撞仍执行原检查；每个声明都必须解析成功，所选几何上
+未声明的手指仍受普通安全间隙检查。
 
 准入目标必须恰好包含一个位姿。从实测工具到目标的平移必须非零且不超过 100mm，方向姿态在
 配置的对齐容差内保持不变。世界、机器人、实时对象/连杆及 EE 参考系沿用普通目标变换链，

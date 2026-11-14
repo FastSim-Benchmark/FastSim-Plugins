@@ -20,7 +20,8 @@ class ContactExitGeometry:
 
     def __init__(
         self, robot: Any, obstacles: tuple[Any, ...], contact_obstacle_names: tuple[str, ...],
-        contact_frames: tuple[str, ...], config: Any,
+        contact_frames: tuple[str, ...], config: Any, *,
+        contact_bindings: tuple[tuple[str, tuple[str, ...]], ...] | None = None,
     ) -> None:
         self.robot, self.obstacles = robot, obstacles
         self.clearance = max(.005, config.safe_distance-config.alignment_tolerance_m)
@@ -35,14 +36,22 @@ class ContactExitGeometry:
                 or not set(contact_obstacle_names) <= {o.name for o in obstacles} or not contact_obstacle_names):
             raise ValueError('contact exit geometry selection does not resolve')
         selected = frozenset(contact_obstacle_names)
+        if contact_bindings is None:
+            bindings = {name: contact_frames for name in contact_obstacle_names}
+        else:
+            bindings = dict(contact_bindings)
+            if (len(bindings) != len(contact_bindings) or set(bindings) != selected
+                    or any(not frames or len(set(frames)) != len(frames) or not set(frames) <= set(self.frames)
+                           for frames in bindings.values())):
+                raise ValueError('contact exit per-geometry selection does not resolve exactly')
         self.contacts = frozenset((self.robot_names[i], self.obstacle_names[j])
                                  for i, frame in enumerate(self.frames) for j, o in enumerate(obstacles)
-                                 if frame in contact_frames and o.name in selected)
+                                 if o.name in selected and frame in bindings[o.name])
         # Explicit request pairs replace their ordinary inequality with the
         # unilateral guard. Other permissions retain only their existing policy.
         self.scene_pairs = tuple((i,j) for i,frame in enumerate(self.frames) for j,o in enumerate(obstacles)
                                  if (self.robot_names[i], self.obstacle_names[j]) in self.contacts
-                                 or frame not in o.allowed_frames)
+                                 or o.name in selected or frame not in o.allowed_frames)
         exclusions = {frozenset(pair) for pair in config.excluded_frame_pairs}
         self.self_pairs = tuple((i,j) for i,j in combinations(range(len(geometry)),2)
                                 if frozenset((self.frames[i], self.frames[j])) not in exclusions)

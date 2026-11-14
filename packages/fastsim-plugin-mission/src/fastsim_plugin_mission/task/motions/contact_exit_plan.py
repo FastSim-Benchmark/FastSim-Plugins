@@ -26,6 +26,7 @@ def build_contact_exit_plan(
     obstacles: tuple[Any, ...], contact_obstacle_names: tuple[str, ...], contact_frames: tuple[str, ...],
     held_positions: Mapping[str, float], limits: Mapping[str, Mapping[str, float]], *,
     max_duration_s: float = 300.,
+    contact_bindings: tuple[tuple[str, tuple[str, ...]], ...] | None = None,
 ) -> ContactExitPlan:
     """Frozen-world sampled validation is necessary; fresh measured checks remain required.
 
@@ -47,7 +48,8 @@ def build_contact_exit_plan(
     rotation = float(np.linalg.norm(pin.log3(source.rotation.T@target.rotation)))
     if not 0. < distance <= MAX_EXIT_DISTANCE_M or rotation > config.alignment_tolerance_rad:
         raise ValueError('contact exit requires a nonzero translation of at most 100 mm with preserved orientation')
-    geometry = ContactExitGeometry(robot, obstacles, contact_obstacle_names, contact_frames, config)
+    geometry = ContactExitGeometry(robot, obstacles, contact_obstacle_names, contact_frames, config,
+                                   contact_bindings=contact_bindings)
     guard = geometry.start_guard(start)
     planner = BoundedFramePlanner(robot, numerical, config)
     segments = max(1, math.ceil(distance/.002))

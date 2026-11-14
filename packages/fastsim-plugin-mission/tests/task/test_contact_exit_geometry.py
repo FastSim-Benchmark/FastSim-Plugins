@@ -91,3 +91,56 @@ def test_missing_or_replaced_collider_and_invalid_target_refused(factory):
     q[:] = np.nan
     with pytest.raises(ValueError):
         check.distances(q)
+
+
+def test_per_geometry_pairs_do_not_form_cross_product_and_all_must_clear(factory):
+    backend, button = model(factory)
+    body = Obstacle('body', coal.Sphere(.01), pose(.019, .4), allowed_frames=frozenset({'tool_b'}))
+    check = ContactExitGeometry(backend._robot, (button, body), ('button','body'), ('tool_a',), backend.config,
+                                contact_bindings=(('button', ('tool_a',)), ('body', ('tool_b',))))
+    assert len(check.contacts) == 2
+    assert all(('tool_a' in first) == (second=='world/button') for first,second in check.contacts)
+    assert len(check.scene_pairs) == 4
+    q = backend._robot.q0.copy()
+    guard = check.start_guard(q)
+    q[0] = -.01
+    guard.validate(check.distances(q))
+    assert not guard.all_contacts_clear
+    q[1] = -.01
+    guard.validate(check.distances(q))
+    assert guard.all_contacts_clear
+
+
+@pytest.mark.parametrize('gap', [-.0020001, -.001])
+def test_additional_geometry_cap_and_monotonic_separation_are_enforced(factory, gap):
+    backend, button = model(factory)
+    body = Obstacle('body', coal.Sphere(.01), pose(.02+gap, .4), allowed_frames=frozenset({'tool_b'}))
+    check = ContactExitGeometry(backend._robot, (button,body), ('button','body'), ('tool_a',), backend.config,
+                                contact_bindings=(('button',('tool_a',)),('body',('tool_b',))))
+    q = backend._robot.q0.copy()
+    if gap < -.002:
+        with pytest.raises(ValueError, match='2 mm'):
+            check.start_guard(q)
+    else:
+        guard = check.start_guard(q)
+        q[1] += .0001
+        with pytest.raises(ValueError, match='deepened'):
+            guard.validate(check.distances(q))
+
+
+def test_undeclared_contact_on_selected_geometry_cannot_inherit_an_exemption(factory):
+    backend, button = model(factory)
+    body = Obstacle('body', coal.Sphere(.01), pose(.019, .4), allowed_frames=frozenset({'tool_b','tool_a'}))
+    check = ContactExitGeometry(backend._robot, (button,body), ('button','body'), ('tool_a',), backend.config,
+                                contact_bindings=(('button',('tool_a',)),('body',('tool_a',))))
+    with pytest.raises(ValueError, match='undeclared'):
+        check.start_guard(backend._robot.q0)
+
+
+@pytest.mark.parametrize('bindings', [(), (('button',('tool_a',)),('button',('tool_b',))),
+                                     (('button',()),), (('button',('missing',)),)])
+def test_incomplete_duplicate_or_unmodeled_binding_refused(factory, bindings):
+    backend, button = model(factory)
+    with pytest.raises(ValueError, match='selection'):
+        ContactExitGeometry(backend._robot, (button,), ('button',), ('tool_a',), backend.config,
+                            contact_bindings=bindings)

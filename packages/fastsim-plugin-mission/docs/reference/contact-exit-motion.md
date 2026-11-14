@@ -24,15 +24,25 @@ contact_exit:
   object: microwave
   geometry: captured-collision-geometry-id
   robot_frames: [finger_collision_link]
+  additional_contacts: # optional; defaults to []
+    - geometry: captured-second-geometry-id
+      robot_frames: [second_finger_collision_link]
 ```
 
 The example coordinates, geometry ID and link are illustrative. Resolve the exact
 collision geometry ID and its owning object from the public scene catalog, and
 use collision-bearing robot model frames. A whole object, compound collider,
 unmodeled frame or attached payload is not an implicit contact permission.
-Only one collider can be selected per Motion. Other scene and self collisions
-retain their configured checks. Do not declare an additional body merely to hide
-an unexpected collision.
+`geometry` and `robot_frames` keep their original single-collider behavior.
+Optional `additional_contacts` selects other exact non-compound geometries owned
+by the same `object`. Each entry supplies its own `geometry` and `robot_frames`;
+there is no Cartesian product between selections. Duplicate geometries, another
+object, or an unmodeled collision frame are rejected. Omission or an empty list
+keeps the original encoding and behavior. For a button beside an appliance body,
+declare each measured near-contact pair explicitly; declaring the button does
+not allow contact with its body or handle. Other scene and self collisions retain
+their configured checks. Every listed geometry must resolve, and an unlisted
+finger on a selected geometry remains subject to ordinary clearance checks.
 
 Admit exactly one target pose. Its displacement from the measured tool must be
 nonzero and at most 100 mm, with orientation preserved within the configured

@@ -138,7 +138,8 @@ async def run_contact_exit(host: Any, *, target: Any, motion: Any, ordinal: int,
                         limits = {**declaration.robot_model.limits, 'velocity': numeric.velocity_limits}
                         plan = await host._run_retained_thread(
                             f"contact-exit-plan:{ordinal}",
-                            partial(build_contact_exit_plan, max_duration_s=host._motion_timeout_s),
+                            partial(build_contact_exit_plan, max_duration_s=host._motion_timeout_s,
+                                    contact_bindings=state.contact_bindings),
                             capture.robot, numerical, config, state.q, motion.ee, state.root.inverse()*world_goal,
                             state.obstacles, state.contact_obstacle_names, motion.contact_exit.robot_frames,
                             held, limits,

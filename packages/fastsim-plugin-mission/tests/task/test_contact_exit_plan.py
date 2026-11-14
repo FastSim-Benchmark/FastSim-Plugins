@@ -63,3 +63,24 @@ def test_unrelated_collision_is_not_hidden_by_contact_permission(factory):
     with pytest.raises(ValueError, match='undeclared'):
         build_contact_exit_plan(robot, numerical, backend.config, robot.q0, 'tool_a', pose(-.02),
                                 (button,blocked), ('button',), ('tool_a',), {}, limits)
+
+
+def test_complete_native_plan_separates_two_explicit_geometries(factory):
+    backend, numerical, robot, button, limits = context(factory)
+    body = replace(button, name='body')
+    result = build_contact_exit_plan(
+        robot,numerical,backend.config,robot.q0,'tool_a',pose(-.02),
+        (button,body),('button','body'),('tool_a',),{},limits,
+        contact_bindings=(('button',('tool_a',)),('body',('tool_a',))))
+    assert result.rollout.success and len(result.geometry.contacts)==2
+    assert result.geometry.start_guard(robot.q0).all_contacts_clear is False
+
+
+def test_declaring_two_geometries_does_not_exempt_a_third(factory):
+    backend, numerical, robot, button, limits = context(factory)
+    body, other = replace(button,name='body'), replace(button,name='undeclared',allowed_frames=frozenset())
+    with pytest.raises(ValueError,match='undeclared'):
+        build_contact_exit_plan(
+            robot,numerical,backend.config,robot.q0,'tool_a',pose(-.02),
+            (button,body,other),('button','body'),('tool_a',),{},limits,
+            contact_bindings=(('button',('tool_a',)),('body',('tool_a',))))
