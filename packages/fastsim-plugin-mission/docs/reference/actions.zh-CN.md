@@ -400,6 +400,10 @@ constraints:
 字段保留求解器默认值，包括局部限值表未提到的关节，且不得超过机器人构造上限。
 QP 支持速度限值，导航还支持 `stationary_tolerance`。
 
+Motion 覆盖锁定关节或速度、加速度、加加速度时，求解器中声明的
+`motion.position_bounds` 仍保持为硬边界；空的 `constraints` 对象也不会移除边界。
+位置边界由求解器 profile 选择，`constraints.position_bounds` 不是受支持的逐 Motion 字段。
+
 约束在蓝图准入后不可修改，并参与资源预留。自动生成的夹爪指令以及 attachment、
 fluid 操作不继承求解器约束。每次规划捕获重新应用锁定与限值，模型、EE 列表和
 后端身份保持一致。Motion 结束后不执行任务评测。

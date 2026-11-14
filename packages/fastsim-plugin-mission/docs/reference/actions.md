@@ -480,6 +480,11 @@ the solver defaults, including bounds for joints absent from a partial map. Limi
 cannot exceed robot construction bounds. QP supports velocity bounds; navigation
 also accepts `stationary_tolerance`.
 
+Authored solver `motion.position_bounds` remain hard when a Motion overrides locks
+or velocity/acceleration/jerk limits, including an empty `constraints` object.
+Position bounds are selected by the solver profile; `constraints.position_bounds`
+is not a supported per-Motion field.
+
 Constraints are immutable after Blueprint admission and participate in resource
 reservation. Generated gripper commands and attachment/fluid operations do not
 inherit solver constraints. Each planning capture resolves fresh locks and limits;

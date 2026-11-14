@@ -6,6 +6,30 @@ from tests.solver.test_direct_robot_models import config, decode  # noqa: F401
 from tests.solver.test_explicit_joint_profiles import assets, explicit  # noqa: F401
 
 from fastsim_plugin_mission.task.errors import ConfigurationError
+from fastsim_plugin_mission.task.motions.constraints import MotionConstraints
+from fastsim_plugin_mission.task.solver.constraints import resolve_solver_constraints
+
+
+@pytest.mark.parametrize('backend', ['curobo', 'lula'])
+@pytest.mark.parametrize('override', [{}, {'lock_joints': {'except': ['elbow']}},
+                                     {'limits': {'velocity': {'elbow': .1}}}])
+def test_numeric_overrides_preserve_authored_position_bounds(config, backend, override):  # noqa: F811
+    spec = config['solvers']['carry']
+    if backend == 'lula':
+        spec['solver'] = {'schema': 'fastsim-solver/1', 'backend': backend}
+    else:
+        assert spec['solver']['backend'] == backend
+    spec['motion']['position_bounds'] = {'elbow': [-.85, .85]}
+    original = decode(config).solvers[0]
+    changed = resolve_solver_constraints(original, MotionConstraints(override))
+    assert changed.motion.position_bounds == original.motion.position_bounds == {'elbow': (-.85, .85)}
+    assert changed.config is original.config
+    positions = {'x': .3, 'y': -.2, 'yaw': .6, 'wrist_joint': 0.}
+    captured = changed.motion.capture(positions)
+    defaults = {name: (-10., 10.) for name in original.robot_model.joint_names}
+    assert captured.intersect_position_bounds(defaults)['elbow'] == (-.85, .85)
+    with pytest.raises(TypeError):
+        changed.motion.position_bounds['elbow'] = (-1., 1.)
 
 
 def test_position_modes_share_model_and_restore_bounds(config):  # noqa: F811
