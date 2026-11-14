@@ -30,7 +30,8 @@ class ContactExitPlayback:
         failed = self.planner.validate_segment(start, end, obstacles, held, measured_start=measured_start)
         if failed:
             return failed
-        branch = self.measured_guard.fork()
+        branch = (self.measured_guard.fork() if measured_start else
+                  self.measured_guard._reference_branch(self.plan.geometry.distances(start, obstacles)))
         delta = pin.difference(self.robot.model, start, end)
         subdivisions = max(1, math.ceil(float(np.max(np.abs(delta), initial=0.))/.01))
         if subdivisions+1 > self.planner.max_collision_samples:

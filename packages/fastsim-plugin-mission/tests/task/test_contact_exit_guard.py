@@ -67,6 +67,40 @@ def test_proposed_future_cannot_retire_measured_contact_history():
         proposed.validate(sample(0.))
 
 
+def test_reference_branch_uses_its_own_start_without_resetting_measured_history():
+    measured = guard(-.001)
+    measured.validate(sample(-.0005))
+    reference = measured._reference_branch(sample(-.001))
+    reference.validate(sample(-.0009))
+    with pytest.raises(ValueError, match='deepened'):
+        reference.validate(sample(-.00095))
+    with pytest.raises(ValueError, match='deepened'):
+        measured.validate(sample(-.0006))
+    with pytest.raises(ValueError, match='deepened'):
+        measured.fork().validate(sample(-.0006))
+
+
+@pytest.mark.parametrize('change,match', [
+    ('retired', 'outside an active contact'),
+    ('penetration', '2 mm'),
+    ('other', 'outside an active contact'),
+    ('inventory', 'inventory'),
+])
+def test_reference_branch_preserves_collision_admissions(change, match):
+    measured = guard()
+    initial = sample()
+    if change == 'retired':
+        measured.validate(sample(.006))
+    elif change == 'penetration':
+        initial[CONTACT] = -.002000001
+    elif change == 'other':
+        initial[OTHER] = .004
+    else:
+        del initial[SELF]
+    with pytest.raises(ValueError, match=match):
+        measured._reference_branch(initial)
+
+
 @pytest.mark.parametrize('pair', [OTHER, SELF])
 def test_unrelated_scene_and_self_collisions_remain_checked(pair):
     value = guard()

@@ -74,14 +74,15 @@ def test_measured_penetration_beyond_two_millimetres_rejected(factory):
 
 
 @pytest.mark.parametrize('drift_source', ['robot', 'world'])
-def test_planning_wait_drift_uses_fresh_measured_start_before_first_command(factory, drift_source):
+@pytest.mark.parametrize('direction', [-1., 1.])
+def test_planning_wait_drift_uses_fresh_measured_start_before_first_command(factory, drift_source, direction):
     playback, obstacles = prepared(factory)
     # No reference was submitted while the frozen path was being planned.
     actual = playback.robot.q0.copy()
     if drift_source == 'robot':
-        actual[0] = .000009
+        actual[0] = direction*.000009
     else:
-        obstacles = (replace(obstacles[0], pose=pose(.019-.000009)),)
+        obstacles = (replace(obstacles[0], pose=pose(.019-direction*.000009)),)
     proposed = playback.propose(SimpleNamespace(q=actual, obstacles=obstacles, sim_time_s=446.))
     assert proposed is not None
     assert not playback.measured_guard.all_contacts_clear
@@ -102,3 +103,17 @@ def test_discarding_an_unapplied_reference_does_not_reset_measured_start(factory
     actual[0] += .000003
     with pytest.raises(ValueError, match='deepened'):
         playback.propose(SimpleNamespace(q=actual, obstacles=obstacles, sim_time_s=446.05))
+
+
+def test_outward_tracking_drift_after_acknowledgement_keeps_measured_regression_guard(factory):
+    playback, obstacles = prepared(factory)
+    actual = playback.robot.q0.copy()
+    proposed = playback.propose(SimpleNamespace(q=actual, obstacles=obstacles, sim_time_s=0.))
+    playback.acknowledge()
+    actual = proposed.copy()
+    actual[0] -= .000009
+    assert playback.propose(SimpleNamespace(q=actual, obstacles=obstacles, sim_time_s=.05)) is not None
+    playback.discard_unapplied()
+    actual[0] += .000003
+    with pytest.raises(ValueError, match='deepened'):
+        playback.propose(SimpleNamespace(q=actual, obstacles=obstacles, sim_time_s=.1))

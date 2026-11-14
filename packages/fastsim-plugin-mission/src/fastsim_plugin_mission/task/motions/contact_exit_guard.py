@@ -77,6 +77,22 @@ class UnilateralContactGuard:
         result._separated = self._separated
         return result
 
+    def _reference_branch(self, initial_distances: Mapping[CollisionPair, float]) -> "UnilateralContactGuard":
+        """Check reference progress from its own C0, retaining measured retirements.
+
+        An acknowledged reference may lag an outward-moving measured state.
+        Its existing C0 is not a new physical observation. The separate actual
+        to candidate segment still uses an unmodified measured-history fork.
+        """
+        initial = _distances(initial_distances)
+        if initial.keys() != self._last.keys():
+            raise ValueError("contact exit collision inventory changed or omitted a pair")
+        result = self.fork()
+        for pair in self._active - self._separated:
+            result._last[pair] = initial[pair]
+        result.validate(initial)
+        return result
+
     def validate(self, distances: Mapping[CollisionPair, float]) -> None:
         current = _distances(distances)
         if current.keys() != self._last.keys():

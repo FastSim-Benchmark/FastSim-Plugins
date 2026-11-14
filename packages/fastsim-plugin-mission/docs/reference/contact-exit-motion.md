@@ -68,7 +68,11 @@ The first fresh execution capture establishes measured separation history;
 uncommanded drift during planning is checked again against the same 2 mm ceiling
 and all ordinary collision constraints. The frozen path remains certified
 separately. Every proposed segment is checked from measured state and the
-acknowledged reference. Once measured execution starts, recapture or a rejected
+acknowledged reference. Reference interpolation checks separation from its own
+existing start; an outward measured drift does not turn that older start into a
+new measured regression. The actual-to-candidate segment retains measured best
+separation, and both checks retain retired contacts, the complete collision
+inventory and the 2 mm ceiling. Once measured execution starts, recapture or a rejected
 unapplied reference never resets its separation history.
 Applied references are tracked; only a rejection proven to have applied zero
 frames permits a bounded recapture and retry. Partial or unknown application,
