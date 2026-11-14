@@ -57,7 +57,7 @@ class BoundedFramePlanner:
     def __init__(
         self,
         robot: Any,
-        execution: WholeBodyExecution,
+        execution: WholeBodyExecution | None,
         config: Any,
         *,
         max_steps: int = 600,
@@ -255,6 +255,8 @@ class BoundedFramePlanner:
         frame_targets: tuple[Mapping[str, Any], ...],
         obstacles: tuple[Any, ...],
         held_positions: Mapping[str, float],
+        *,
+        state_guard: Callable[[Any], str | None] | None = None,
     ) -> FramePlanResult:
         """Roll out ordered simultaneous SE3 goals, restoring the supplied start.
 
@@ -268,6 +270,10 @@ class BoundedFramePlanner:
         from fastsim_wholebody_qp.model import valid_pose
 
         self.planning_runs += 1
+        if self.execution is None:
+            raise ValueError("frame rollout requires an active numerical execution")
+        if state_guard is not None and not callable(state_guard):
+            raise ValueError("frame planning state_guard must be callable")
         start = self.robot.validate_configuration(start_q).copy()
         if not frame_targets or any(not targets for targets in frame_targets):
             raise ValueError("frame planning requires nonempty target segments")
@@ -300,7 +306,10 @@ class BoundedFramePlanner:
             if samples >= self.max_collision_samples:
                 return "collision_sample_budget"
             samples += 1
-            return self._state_status(q, obstacles, held, bounds)
+            failed = self._state_status(q, obstacles, held, bounds)
+            if failed is not None:
+                return failed
+            return None if state_guard is None else state_guard(q)
 
         try:
             self.execution.reset(posture=start)

@@ -266,6 +266,8 @@ class OwnedUniSolverPlanner(SolverPort):
         return _failed("UNISOLVER_RESULT_INVALID", "invalid UniSolver result")
 
     def solve_ee_pose(self, request: EEPoseSolveRequest) -> SolveResult:
+        if request.motion.contact_exit is not None:
+            return _failed("CONTACT_EXIT_CAPTURE_REQUIRED", "contact_exit requires the live Mission QP control path")
         if any(request.motion.target.world_offset_m):
             return _failed(
                 "POSE_TARGET_WORLD_OFFSET_UNSUPPORTED",

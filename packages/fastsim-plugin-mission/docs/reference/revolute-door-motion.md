@@ -20,6 +20,30 @@ not relax contact requirements before completion, penetration checks, admitted
 geometry, contact direction, or timestamp freshness. Grasp and handoff behavior
 are unchanged.
 
+## Optional retreat after a completed push
+
+By default, a completed push stops as described above. Set these Motion fields
+to retreat before reporting completion:
+
+```yaml
+execution_mode: incremental
+push_retreat_distance_m: 0.02
+```
+
+The distance is in metres, finite and within `[0, 0.1]`; zero (the default)
+disables retreat. Only single-hand push contact without handoff or a secondary
+end effector is supported. Full-trajectory, pipelined, continuation and
+external-release execution are rejected.
+
+After measured door completion, Mission freezes the measured tool's world pose
+and offsets it along the panel's outward normal. The same QP preserves tool
+orientation. Completion requires measured position and orientation within the
+existing alignment tolerances; the door must remain within its goal tolerance.
+Collision, penetration, joint bounds, held joints, observation freshness and
+Motion timeout checks remain active. No new collision exemption or physical
+contact change is introduced. The requested distance does not guarantee clearance
+for the next planner's collision representation: verify the subsequent withdrawal.
+
 ## Held-object collision exemptions
 
 Add this field to the `revolute_door` Motion that opens the door while carrying an object:

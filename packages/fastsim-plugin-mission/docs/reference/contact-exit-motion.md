@@ -1,0 +1,70 @@
+# Explicit QP contact exit
+
+An optional `contact_exit` on a custom `kind: pose` Motion plans a short translation
+away from a declared scene collider before a later ordinary arm Motion. Omission
+keeps existing PoseMotion behavior. Use an explicitly admitted `wholebody_qp`
+solver profile with complete robot construction and motion limits.
+
+```yaml
+kind: pose
+name: leave-button
+robot: g2
+ee: left_gripper_center
+solver_profile: contact_qp
+target:
+  name: retreat-target
+  pose:
+    source: inline
+    frame: world
+    data:
+      - name: outward
+        position: [0.50, 0.25, 0.90]
+        quaternion: [1.0, 0.0, 0.0, 0.0]
+contact_exit:
+  object: microwave
+  geometry: captured-collision-geometry-id
+  robot_frames: [finger_collision_link]
+```
+
+The example coordinates, geometry ID and link are illustrative. Resolve the exact
+collision geometry ID and its owning object from the public scene catalog, and
+use collision-bearing robot model frames. A whole object, compound collider,
+unmodeled frame or attached payload is not an implicit contact permission.
+Only one collider can be selected per Motion. Other scene and self collisions
+retain their configured checks. Do not declare an additional body merely to hide
+an unexpected collision.
+
+Admit exactly one target pose. Its displacement from the measured tool must be
+nonzero and at most 100 mm, with orientation preserved within the configured
+alignment tolerance. World, robot, live object/link and EE pose frames use the
+ordinary target transform chain, including world offsets. A roughly 20 mm
+translation along the surface outward normal is a typical task-authored target;
+the executor does not infer the surface normal or change the target.
+
+Each declared real-geometry pair must start and remain within the fixed 2 mm
+penetration ceiling, and separation must not regress. Once clear, it cannot
+return to contact. Missing collider identities, new attachments, changed run or
+plan identity, other collisions, joint-limit/hold violations and exhausted
+budgets reject execution. This does not change collision spheres, meshes,
+physics drives or physical contact parameters. A sphere-proxy overlap measured
+by a different planner is not the real-geometry penetration used here.
+
+Mission first plans the entire sampled joint path, then time-parameterizes and
+checks its playback segments. No failed planning prefix is executed. Velocity
+limits come from the admitted motion; acceleration and jerk limits come from
+the robot construction. Complete timing limits are required. A fresh revalidated
+capture is required after planning and before each sealed control submission.
+Applied references are tracked; only a rejection proven to have applied zero
+frames permits a bounded recapture and retry. Partial or unknown application,
+cancellation and changes to acknowledged references terminate this Motion.
+
+Success requires a later measured capture at the target and all declared
+contacts clear. Finishing the reference path alone is insufficient. The next
+ordinary cuRobo Motion must capture and plan independently; successful QP exit
+does not certify its success. Sampled geometric checks and kinematic timing do
+not establish continuous contact forces or the success of a complete task.
+
+Contact exit cannot be combined with grasp declarations, stationary placement,
+withdrawal, axis holds or boundary collision permissions. Use a separate
+explicit custom Motion. The task planner and other solver backends must not
+silently treat it as ordinary pose planning.

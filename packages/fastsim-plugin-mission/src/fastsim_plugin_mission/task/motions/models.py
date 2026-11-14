@@ -18,6 +18,7 @@ from fastsim_plugin_mission.task.effects import (
 from fastsim_plugin_mission.task.goals import JointGoalSet, PlanarGoalSet, PlanarPose, finite
 from fastsim_plugin_mission.task.motions.axis_hold import AxisHold
 from fastsim_plugin_mission.task.motions.constraints import MotionConstraints, validate_constraints
+from fastsim_plugin_mission.task.motions.contact_exit_config import ContactExit
 from fastsim_plugin_mission.task.motions.navigation_entry import NavigationEntryRecovery
 from fastsim_plugin_mission.task.motions.transition import JointTransition
 from fastsim_plugin_mission.task.pose.models import PoseTarget
@@ -92,11 +93,21 @@ class PoseMotion:
     grasp_object: str | None = None
     allow_boundary_collision: str = "none"
     stationary_contact_links: tuple[str, ...] = field(default=(), kw_only=True)
+    contact_exit: ContactExit | None = field(default=None, kw_only=True)
 
     constraints: MotionConstraints | None = field(default=None, kw_only=True)
     withdrawal: bool = field(default=False, kw_only=True)
 
     def __post_init__(self) -> None:
+        if self.contact_exit is not None:
+            if not isinstance(self.contact_exit, ContactExit):
+                raise TypeError("contact_exit must be a ContactExit")
+            if (self.solver_profile is None or self.hold_axis is not None or self.grasp_object is not None
+                    or self.allow_boundary_collision != "none" or self.stationary_contact_links or self.withdrawal):
+                raise ValueError(
+                    "contact_exit requires an explicit QP profile and no grasp, axis hold, boundary, "
+                    "stationary contact or generic withdrawal policy"
+                )
         links = self.stationary_contact_links
         if (not isinstance(links, tuple)
                 or any(not isinstance(link, str) or not link or link != link.strip() for link in links)
@@ -124,6 +135,9 @@ class PoseMotion:
         _validate_name(self.ee, "PoseMotion ee")
         if not isinstance(self.target, PoseTarget):
             raise TypeError("PoseMotion target must be a PoseTarget")
+        if (self.contact_exit is not None and self.target.pose.object is not None
+                and self.target.pose.object != self.contact_exit.object):
+            raise ValueError("contact_exit target must reference the selected contact object or world")
         if self.grasp_object is not None:
             _validate_name(self.grasp_object, "PoseMotion grasp_object")
             if self.target.pose.object != self.grasp_object:
@@ -462,6 +476,7 @@ class RevoluteDoorMotion:
     # Explicit robot/object collision permission, scoped to this door motion.
     robot_collision_exempt_objects: tuple[str, ...] = field(default=(), kw_only=True)
     execution_mode: str = field(default="solver_default", kw_only=True)
+    push_retreat_distance_m: float = field(default=0.0, kw_only=True)
 
     constraints: MotionConstraints | None = field(default=None, kw_only=True)
 
@@ -480,6 +495,13 @@ class RevoluteDoorMotion:
                 raise TypeError(f"{name} must be a {expected.__name__}")
         if self.execution_mode not in ("solver_default", "full_trajectory", "incremental"):
             raise ValueError("execution_mode must be solver_default, full_trajectory or incremental")
+        distance = self.push_retreat_distance_m
+        if (isinstance(distance, bool) or not isinstance(distance, (int, float))
+                or not math.isfinite(distance) or not 0 <= distance <= .1):
+            raise ValueError("push_retreat_distance_m must be finite in [0, 0.1]")
+        if distance and (self.contact.mode != "push" or self.handoff is not None
+                         or self.secondary_ee is not None):
+            raise ValueError("push_retreat_distance_m requires a single push without handoff or secondary EE")
         if self.execution_mode == "full_trajectory" and (
             self.contact.mode != "grasp" or self.handoff is not None or self.secondary_ee is not None
         ):

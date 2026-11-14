@@ -21,6 +21,9 @@ Optional [joint transition routes](docs/reference/actions.md#joint-transition-ro
 validate both legs of a candidate withdrawal/posture bridge before execution,
 then recapture and replan after intermediate completion. Existing motions retain their defaults.
 
+Single-hand incremental push motions can opt into a measured retreat with
+`push_retreat_distance_m` (default `0`). See the [door motion contract](docs/reference/revolute-door-motion.md#optional-retreat-after-a-completed-push).
+
 ## Evaluate production scenes from OSS
 
 Start with the [unified RPL model entry guide](src/fastsim_plugin_mission/evaluation/RPL_SINGLE_ENTRY.zh-CN.md)
@@ -1458,3 +1461,6 @@ pose-validation cache is not required for correctness; wall-clock performance
 may differ. Single-grasp tracking uses the one-degree acceptance band; other door
 modes retain their 0.005-radian detector tolerance. Sampled checks do not certify
 continuous collision freedom or planning completeness.
+
+Explicit short QP contact exits on custom PoseMotion are described in
+[contact-exit motion](docs/reference/contact-exit-motion.md).

@@ -7,7 +7,8 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
@@ -63,18 +64,31 @@ def _one(items: list[Any], label: str) -> Any:
     return items[0]
 
 
-class WholeBodyCapture:
-    def __init__(
-        self, config: WholeBodyQPConfig, motion: RevoluteDoorMotion, robot_entity: str, door_entity: str,
-        reference_link: str,
-    ) -> None:
+@dataclass(frozen=True)
+class CapturedRobotWorld:
+    positions: dict[str, float]
+    root: Any
+    world: str
+    world_frames: Mapping[str, Any]
+    link_states: Mapping[str, Any]
+    links: Mapping[str, Any]
+    link_pose: Callable[[str], Any]
+    q: Any
+    filter_center: Any
+    model_frames: set[str]
+
+
+class RobotWorldCapture:
+    """Robot FK alignment and complete scene geometry from public captures."""
+
+    def __init__(self, config: WholeBodyQPConfig, robot_entity: str, reference_link: str) -> None:
         from fastsim_wholebody_qp import RobotModel
 
         from .task.motions.obstacle_window import BaseObstacleWindow
 
         self.reference_link = reference_link
-        self.config, self.motion = config, motion
-        self.robot_entity, self.door_entity = robot_entity, door_entity
+        self.config = config
+        self.robot_entity = robot_entity
         self.robot = RobotModel(Path(config.urdf_path), tool_frames=config.tool_frames)
         if not self.robot.model.existFrame(reference_link):
             raise PluginContractError("robot.reference_link is absent from the URDF")
@@ -83,40 +97,9 @@ class WholeBodyCapture:
         self.identity: tuple[str, int, str] | None = None
         self.root: Any = None
         self.swept_obstacle_names: tuple[str, ...] = ()
-        self._door_descendant_guard = None
         self._planar_joints: tuple[str, ...] = ()
         self._planar_mapping: PlanarMapping | None = None
         self._obstacle_window = BaseObstacleWindow()
-        self._robot_collision_exempt_entities: frozenset[str] = frozenset()
-
-    def begin_motion(
-        self, motion: RevoluteDoorMotion, planar_joints: tuple[str, ...], *,
-        robot_collision_exempt_entities: tuple[str, ...] = (),
-    ) -> None:
-        """Freeze a new numeric base anchor without rebuilding kinematics or geometry."""
-        if len(robot_collision_exempt_entities) != len(motion.robot_collision_exempt_objects):
-            raise PluginContractError("robot collision exemptions require resolved object aliases")
-        if any(not isinstance(entity, str) or not entity or entity != entity.strip()
-               for entity in robot_collision_exempt_entities):
-            raise PluginContractError("robot collision exemptions require exact entity IDs")
-        if {self.robot_entity, self.door_entity} & set(robot_collision_exempt_entities):
-            raise PluginContractError("robot collision exemptions cannot select the robot or door entity")
-        self.motion = motion
-        self._robot_collision_exempt_entities = frozenset(robot_collision_exempt_entities)
-        self._planar_joints = planar_joints
-        self._planar_mapping = None
-        self.root = None
-        self._door_descendant_guard = None
-
-    def _validate_robot_collision_exemptions(self, entries: tuple[GeometryCatalogEntry, ...]) -> None:
-        if bool(self.motion.robot_collision_exempt_objects) != bool(self._robot_collision_exempt_entities):
-            raise PluginContractError("robot collision exemptions require resolved object aliases")
-        if not self._robot_collision_exempt_entities:
-            return
-        available = {entry.entity_id for entry in entries}
-        missing = self._robot_collision_exempt_entities - available
-        if missing:
-            raise PluginContractError(f"robot collision exemptions have no collision geometry: {sorted(missing)}")
 
     def solver_positions(self, positions: Mapping[str, float]) -> dict[str, float]:
         if not self._planar_joints:
@@ -136,30 +119,108 @@ class WholeBodyCapture:
         physical = self._planar_mapping.to_parent(local)
         return {**positions, **dict(zip(self._planar_joints, physical, strict=True))}
 
-    async def prepare(self, lease: PlanningCaptureLease) -> None:
-        view = lease.view
-        catalog = view.geometry_catalog
-        if catalog is None or view.geometry_transforms is None:
-            raise PluginContractError("revolute_door requires a collision-aware planning capture")
-        identity = (view.run_id, view.generation, view.plan_digest)
-        if self.identity is not None and identity != self.identity:
-            raise PluginContractError("revolute_door capture generation or plan changed")
+    def robot_state(self, view: PlanningCaptureView) -> CapturedRobotWorld:
+        """Align every collision-bearing robot link with the fresh measured capture."""
+        import numpy as np
+        import pinocchio as pin
+
+        if self.identity != (view.run_id, view.generation, view.plan_digest) or view.geometry_catalog is None:
+            raise PluginContractError("wholebody revalidated capture changed generation or omitted geometry")
         entries = tuple(
             item
-            for item in catalog.entries
+            for item in view.geometry_catalog.entries
             if item.entity_id != self.robot_entity and item.purpose is GeometryPurpose.COLLISION
         )
-        self._contact_link(view)
-        if self.motion.handoff is not None:
-            self._contact_link(view, self.motion.handoff.push_geometry)
-        self._validate_robot_collision_exemptions(entries)
-        if entries == self.entries:
-            return
-        # Static contact exclusions cannot exempt a moving panel or a whole door.
-        for name in self.config.allowed_static_contacts:
-            entry = _one([item for item in entries if item.geometry_id == name], "static contact geometry")
-            if entry.motion_class is not GeometryMotionClass.STATIC or entry.entity_id == self.door_entity:
-                raise PluginContractError("static contact permission cannot exempt dynamic or door geometry")
+        if entries != self.entries:
+            raise PluginContractError("wholebody geometry changed during revalidation")
+
+        worlds = {item.frame_id for item in view.frame_catalog.frames if item.kind is FrameKind.WORLD}
+        world = _one(list(worlds), "world frame")
+        link_states = {item.link_id: item for item in view.scene_state.link_states}
+        links = {item.link_id: item for item in view.scene_catalog.links}
+        world_frames: dict[str, Any] = {world: pin.SE3.Identity()}
+        for item in view.frame_transforms:
+            if item.target_frame == world:
+                world_frames[item.source_frame] = native_pose(item.target_T_source)
+
+        def link_pose(link_id: str) -> Any:
+            state = link_states.get(link_id)
+            if state is not None and state.pose.frame_id == world:
+                return native_pose(state.pose)
+            frame = links[link_id].frame_id
+            if frame not in world_frames:
+                raise PluginContractError(f"missing captured world link transform: {link_id}")
+            return world_frames[frame]
+
+        physical = _one(
+            [item for item in view.scene_state.articulation_states if item.entity_id == self.robot_entity],
+            "robot state",
+        )
+        articulation = _one(
+            [item for item in view.scene_catalog.articulations if item.entity_id == self.robot_entity],
+            "robot articulation",
+        )
+        by_id = {item.joint_id: item for item in articulation.joints}
+        positions = {
+            by_id[name].authored_name: value for name, value in zip(physical.joint_ids, physical.positions, strict=True)
+        }
+        for name, unit in zip(physical.joint_ids, physical.position_units, strict=True):
+            if unit != by_id[name].position_unit:
+                raise PluginContractError("wholebody physical joint units disagree with the catalog")
+        positions = self.solver_positions(positions)
+        q = self.robot.configuration(positions)
+        self.robot.update(q)
+        reference = _one(
+            [
+                item
+                for item in links.values()
+                if item.entity_id == self.robot_entity and item.authored_name == self.reference_link
+            ],
+            "robot reference link",
+        )
+        reference_state = link_states.get(reference.link_id)
+        if reference_state is None or reference_state.pose.frame_id != world:
+            raise PluginContractError("reference_link requires a measured world physical base link pose")
+        measured_reference = native_pose(reference_state.pose)
+        root = measured_reference * self.robot.pose(self.reference_link).inverse()
+        if self.root is not None:
+            error = pin.log6(self.root.inverse() * root).vector
+            if (
+                np.linalg.norm(error[:3]) > self.config.alignment_tolerance_m
+                or np.linalg.norm(error[3:]) > self.config.alignment_tolerance_rad
+            ):
+                raise PluginContractError("wholebody model root alignment changed")
+        else:
+            self.root = root
+        filter_center = root.actInv(measured_reference.translation)
+        # Verify every collision-bearing link, not only the primary end effector.
+        model_frames = {self.robot.model.frames[obj.parentFrame].name for obj in self.robot.geometry.geometryObjects}
+        for geometry in view.geometry_catalog.entries:
+            if (
+                geometry.entity_id == self.robot_entity
+                and geometry.purpose is GeometryPurpose.COLLISION
+                and (geometry.link_id not in links or links[geometry.link_id].authored_name not in model_frames)
+            ):
+                raise PluginContractError("captured robot collision geometry has no modeled collision-bearing link")
+        for name in model_frames:
+            link = _one(
+                [item for item in links.values() if item.entity_id == self.robot_entity and item.authored_name == name],
+                f"robot collision link {name}",
+            )
+            error = pin.log6((root * self.robot.pose(name)).inverse() * link_pose(link.link_id)).vector
+            if (
+                np.linalg.norm(error[:3]) > self.config.alignment_tolerance_m
+                or np.linalg.norm(error[3:]) > self.config.alignment_tolerance_rad
+            ):
+                raise PluginContractError(f"wholebody URDF/capture frame mismatch: {name}")
+        return CapturedRobotWorld(
+            positions, root, world, world_frames, link_states, links, link_pose, q, filter_center, model_frames,
+        )
+
+    async def _prepare_geometry(
+        self, lease: PlanningCaptureLease, entries: tuple[GeometryCatalogEntry, ...],
+        identity: tuple[str, int, str],
+    ) -> None:
         previous = {} if self.entries is None else {entry.geometry_id: entry for entry in self.entries}
         updated = dict(self.shapes)
         changed_meshes = []
@@ -174,28 +235,6 @@ class WholeBodyCapture:
         live = {entry.geometry_id for entry in entries}
         self.shapes = {key: value for key, value in updated.items() if key in live}
         self.entries, self.identity = entries, identity
-
-    def _contact_link(self, view: PlanningCaptureView, geometry: str | None = None) -> Any:
-        """Validate ownership of the collider selected only for contact permission."""
-        if view.geometry_catalog is None:
-            raise PluginContractError("door contact requires a collision geometry catalog")
-        contact = _one(
-            [
-                entry for entry in view.geometry_catalog.entries
-                if entry.geometry_id == (geometry or self.motion.contact.geometry)
-                and entry.purpose is GeometryPurpose.COLLISION
-            ],
-            "contact geometry",
-        )
-        if contact.entity_id != self.door_entity or isinstance(contact.inline, InlineCompound):
-            raise PluginContractError("door contact must select one non-compound collision geometry on the door")
-        return _one(
-            [
-                link for link in view.scene_catalog.links
-                if link.link_id == contact.link_id and link.entity_id == self.door_entity
-            ],
-            "contact geometry owning link",
-        )
 
     async def _shape(
         self, lease: PlanningCaptureLease, entry: GeometryCatalogEntry
@@ -340,6 +379,127 @@ class WholeBodyCapture:
             return (("", mesh.convex, pin.SE3.Identity()),)
         return (("", mesh, pin.SE3.Identity()),)
 
+    def _obstacle_parts(
+        self, entry: GeometryCatalogEntry, world_pose: Any, model_from_world: Any,
+        linear: Any, angular: Any, allowed: frozenset[str], filter_center: Any = None,
+    ) -> tuple[Any, ...]:
+        import numpy as np
+        from fastsim_wholebody_qp import Obstacle
+
+        parts = []
+        for suffix, shape, local in self.shapes[entry.geometry_id]:
+            part_pose = world_pose * local
+            name = entry.geometry_id + ("/" + suffix if suffix else "")
+            pose = model_from_world * part_pose
+            if not np.isfinite(pose.homogeneous).all():
+                raise PluginContractError("wholebody obstacle transform must be finite")
+            # FastSim has already validated the captured geometry and poses.
+            # Apply the existing conservative window before allocating native
+            # obstacles; execution repeats the same admission on the survivors.
+            if filter_center is not None and not self._obstacle_window._contains(shape, pose, filter_center):
+                continue
+            if entry.motion_class is GeometryMotionClass.STATIC:
+                # Static scene geometry has zero twist at every point. Avoid
+                # thousands of zero cross products in the sealed-observation
+                # window while retaining each obstacle and its validation.
+                obstacle = Obstacle(name, shape, pose, allowed_frames=allowed)
+            else:
+                part_linear = linear + np.cross(angular, part_pose.translation - world_pose.translation)
+                obstacle = Obstacle(
+                    name, shape, pose, model_from_world.rotation @ part_linear,
+                    model_from_world.rotation @ angular, allowed,
+                )
+            parts.append(obstacle)
+        return tuple(parts)
+
+
+class WholeBodyCapture(RobotWorldCapture):
+    def __init__(
+        self, config: WholeBodyQPConfig, motion: RevoluteDoorMotion, robot_entity: str, door_entity: str,
+        reference_link: str,
+    ) -> None:
+        super().__init__(config, robot_entity, reference_link)
+        self.motion, self.door_entity = motion, door_entity
+        self._door_descendant_guard = None
+        self._robot_collision_exempt_entities: frozenset[str] = frozenset()
+
+    def begin_motion(
+        self, motion: RevoluteDoorMotion, planar_joints: tuple[str, ...], *,
+        robot_collision_exempt_entities: tuple[str, ...] = (),
+    ) -> None:
+        """Freeze a new numeric base anchor without rebuilding kinematics or geometry."""
+        if len(robot_collision_exempt_entities) != len(motion.robot_collision_exempt_objects):
+            raise PluginContractError("robot collision exemptions require resolved object aliases")
+        if any(not isinstance(entity, str) or not entity or entity != entity.strip()
+               for entity in robot_collision_exempt_entities):
+            raise PluginContractError("robot collision exemptions require exact entity IDs")
+        if {self.robot_entity, self.door_entity} & set(robot_collision_exempt_entities):
+            raise PluginContractError("robot collision exemptions cannot select the robot or door entity")
+        self.motion = motion
+        self._robot_collision_exempt_entities = frozenset(robot_collision_exempt_entities)
+        self._planar_joints = planar_joints
+        self._planar_mapping = None
+        self.root = None
+        self._door_descendant_guard = None
+
+    def _validate_robot_collision_exemptions(self, entries: tuple[GeometryCatalogEntry, ...]) -> None:
+        if bool(self.motion.robot_collision_exempt_objects) != bool(self._robot_collision_exempt_entities):
+            raise PluginContractError("robot collision exemptions require resolved object aliases")
+        if not self._robot_collision_exempt_entities:
+            return
+        available = {entry.entity_id for entry in entries}
+        missing = self._robot_collision_exempt_entities - available
+        if missing:
+            raise PluginContractError(f"robot collision exemptions have no collision geometry: {sorted(missing)}")
+
+    async def prepare(self, lease: PlanningCaptureLease) -> None:
+        view = lease.view
+        catalog = view.geometry_catalog
+        if catalog is None or view.geometry_transforms is None:
+            raise PluginContractError("revolute_door requires a collision-aware planning capture")
+        identity = (view.run_id, view.generation, view.plan_digest)
+        if self.identity is not None and identity != self.identity:
+            raise PluginContractError("revolute_door capture generation or plan changed")
+        entries = tuple(
+            item
+            for item in catalog.entries
+            if item.entity_id != self.robot_entity and item.purpose is GeometryPurpose.COLLISION
+        )
+        self._contact_link(view)
+        if self.motion.handoff is not None:
+            self._contact_link(view, self.motion.handoff.push_geometry)
+        self._validate_robot_collision_exemptions(entries)
+        if entries == self.entries:
+            return
+        # Static contact exclusions cannot exempt a moving panel or a whole door.
+        for name in self.config.allowed_static_contacts:
+            entry = _one([item for item in entries if item.geometry_id == name], "static contact geometry")
+            if entry.motion_class is not GeometryMotionClass.STATIC or entry.entity_id == self.door_entity:
+                raise PluginContractError("static contact permission cannot exempt dynamic or door geometry")
+        await self._prepare_geometry(lease, entries, identity)
+
+    def _contact_link(self, view: PlanningCaptureView, geometry: str | None = None) -> Any:
+        """Validate ownership of the collider selected only for contact permission."""
+        if view.geometry_catalog is None:
+            raise PluginContractError("door contact requires a collision geometry catalog")
+        contact = _one(
+            [
+                entry for entry in view.geometry_catalog.entries
+                if entry.geometry_id == (geometry or self.motion.contact.geometry)
+                and entry.purpose is GeometryPurpose.COLLISION
+            ],
+            "contact geometry",
+        )
+        if contact.entity_id != self.door_entity or isinstance(contact.inline, InlineCompound):
+            raise PluginContractError("door contact must select one non-compound collision geometry on the door")
+        return _one(
+            [
+                link for link in view.scene_catalog.links
+                if link.link_id == contact.link_id and link.entity_id == self.door_entity
+            ],
+            "contact geometry owning link",
+        )
+
     def state(self, view: PlanningCaptureView) -> WholeBodyState:
         return cast(WholeBodyState, self._state(view, grasp_only=False))
 
@@ -352,98 +512,18 @@ class WholeBodyCapture:
 
     def _state(self, view: PlanningCaptureView, *, grasp_only: bool) -> WholeBodyState | SingleGraspObservation:
         import numpy as np
-        import pinocchio as pin
 
-        if self.identity != (view.run_id, view.generation, view.plan_digest) or view.geometry_catalog is None:
-            raise PluginContractError("wholebody revalidated capture changed generation or omitted geometry")
-        entries = tuple(
-            item
-            for item in view.geometry_catalog.entries
-            if item.entity_id != self.robot_entity and item.purpose is GeometryPurpose.COLLISION
-        )
-        if entries != self.entries:
-            raise PluginContractError("wholebody geometry changed during revalidation")
-        self._validate_robot_collision_exemptions(entries)
-
-        worlds = {item.frame_id for item in view.frame_catalog.frames if item.kind is FrameKind.WORLD}
-        world = _one(list(worlds), "world frame")
-        link_states = {item.link_id: item for item in view.scene_state.link_states}
-        links = {item.link_id: item for item in view.scene_catalog.links}
-        world_frames: dict[str, Any] = {world: pin.SE3.Identity()}
-        for item in view.frame_transforms:
-            if item.target_frame == world:
-                world_frames[item.source_frame] = native_pose(item.target_T_source)
-
-        def link_pose(link_id: str) -> Any:
-            state = link_states.get(link_id)
-            if state is not None and state.pose.frame_id == world:
-                return native_pose(state.pose)
-            frame = links[link_id].frame_id
-            if frame not in world_frames:
-                raise PluginContractError(f"missing captured world link transform: {link_id}")
-            return world_frames[frame]
-
-        physical = _one(
-            [item for item in view.scene_state.articulation_states if item.entity_id == self.robot_entity],
-            "robot state",
-        )
-        articulation = _one(
-            [item for item in view.scene_catalog.articulations if item.entity_id == self.robot_entity],
-            "robot articulation",
-        )
-        by_id = {item.joint_id: item for item in articulation.joints}
-        positions = {
-            by_id[name].authored_name: value for name, value in zip(physical.joint_ids, physical.positions, strict=True)
-        }
-        for name, unit in zip(physical.joint_ids, physical.position_units, strict=True):
-            if unit != by_id[name].position_unit:
-                raise PluginContractError("wholebody physical joint units disagree with the catalog")
-        positions = self.solver_positions(positions)
-        q = self.robot.configuration(positions)
-        self.robot.update(q)
-        reference = _one(
-            [
-                item
-                for item in links.values()
-                if item.entity_id == self.robot_entity and item.authored_name == self.reference_link
-            ],
-            "robot reference link",
-        )
-        reference_state = link_states.get(reference.link_id)
-        if reference_state is None or reference_state.pose.frame_id != world:
-            raise PluginContractError("reference_link requires a measured world physical base link pose")
-        measured_reference = native_pose(reference_state.pose)
-        root = measured_reference * self.robot.pose(self.reference_link).inverse()
-        if self.root is not None:
-            error = pin.log6(self.root.inverse() * root).vector
-            if (
-                np.linalg.norm(error[:3]) > self.config.alignment_tolerance_m
-                or np.linalg.norm(error[3:]) > self.config.alignment_tolerance_rad
-            ):
-                raise PluginContractError("wholebody model root alignment changed")
-        else:
-            self.root = root
-        filter_center = root.actInv(measured_reference.translation)
-        # Verify every collision-bearing link, not only the primary end effector.
-        model_frames = {self.robot.model.frames[obj.parentFrame].name for obj in self.robot.geometry.geometryObjects}
-        for geometry in view.geometry_catalog.entries:
-            if (
-                geometry.entity_id == self.robot_entity
-                and geometry.purpose is GeometryPurpose.COLLISION
-                and (geometry.link_id not in links or links[geometry.link_id].authored_name not in model_frames)
-            ):
-                raise PluginContractError("captured robot collision geometry has no modeled collision-bearing link")
-        for name in model_frames:
-            link = _one(
-                [item for item in links.values() if item.entity_id == self.robot_entity and item.authored_name == name],
-                f"robot collision link {name}",
-            )
-            error = pin.log6((root * self.robot.pose(name)).inverse() * link_pose(link.link_id)).vector
-            if (
-                np.linalg.norm(error[:3]) > self.config.alignment_tolerance_m
-                or np.linalg.norm(error[3:]) > self.config.alignment_tolerance_rad
-            ):
-                raise PluginContractError(f"wholebody URDF/capture frame mismatch: {name}")
+        captured = self.robot_state(view)
+        assert self.entries is not None
+        self._validate_robot_collision_exemptions(self.entries)
+        positions = captured.positions
+        root = captured.root
+        world = captured.world
+        world_frames = captured.world_frames
+        link_states = captured.link_states
+        link_pose = captured.link_pose
+        filter_center = captured.filter_center
+        model_frames = captured.model_frames
         door_art = _one(
             [item for item in view.scene_catalog.articulations if item.entity_id == self.door_entity],
             "door articulation",
@@ -564,7 +644,7 @@ class WholeBodyCapture:
                 else self.config.allowed_static_contacts.get(entry.geometry_id, ())
             )
             if entry.entity_id in self._robot_collision_exempt_entities:
-                allowed = model_frames
+                allowed = tuple(model_frames)
             if grasp_only and entry.geometry_id != self.motion.contact.geometry:
                 # Keep the coherent pose/twist and catalogue checks above. The
                 # monitor consumes only the selected contact collider; do not
@@ -606,39 +686,6 @@ class WholeBodyCapture:
                 else root * self.robot.pose(self.motion.secondary_frame)
             ),
         )
-
-    def _obstacle_parts(
-        self, entry: GeometryCatalogEntry, world_pose: Any, model_from_world: Any,
-        linear: Any, angular: Any, allowed: frozenset[str], filter_center: Any = None,
-    ) -> tuple[Any, ...]:
-        import numpy as np
-        from fastsim_wholebody_qp import Obstacle
-
-        parts = []
-        for suffix, shape, local in self.shapes[entry.geometry_id]:
-            part_pose = world_pose * local
-            name = entry.geometry_id + ("/" + suffix if suffix else "")
-            pose = model_from_world * part_pose
-            if not np.isfinite(pose.homogeneous).all():
-                raise PluginContractError("wholebody obstacle transform must be finite")
-            # FastSim has already validated the captured geometry and poses.
-            # Apply the existing conservative window before allocating native
-            # obstacles; execution repeats the same admission on the survivors.
-            if filter_center is not None and not self._obstacle_window._contains(shape, pose, filter_center):
-                continue
-            if entry.motion_class is GeometryMotionClass.STATIC:
-                # Static scene geometry has zero twist at every point. Avoid
-                # thousands of zero cross products in the sealed-observation
-                # window while retaining each obstacle and its validation.
-                obstacle = Obstacle(name, shape, pose, allowed_frames=allowed)
-            else:
-                part_linear = linear + np.cross(angular, part_pose.translation - world_pose.translation)
-                obstacle = Obstacle(
-                    name, shape, pose, model_from_world.rotation @ part_linear,
-                    model_from_world.rotation @ angular, allowed,
-                )
-            parts.append(obstacle)
-        return tuple(parts)
 
 
 def _primitive(value: Any, scale: tuple[float, float, float], pose: Any) -> tuple[Any, Any]:

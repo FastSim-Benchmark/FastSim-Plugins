@@ -6,6 +6,9 @@
 可选的[关节衔接路径](docs/reference/actions.zh-CN.md#关节衔接路径)在提交控制前验证候选撤离或
 姿态过渡的两段路径，在中间阶段执行完成后重新捕获并规划后半段；现有 Motion 的默认行为保持不变。
 
+单手逐步推门 Motion 可通过 `push_retreat_distance_m`（默认 `0`）启用实测退离。
+详见[门交互契约](docs/reference/revolute-door-motion.zh-CN.md#推门完成后的可选退离)。
+
 ## 从 OSS 生产场景运行模型评测
 
 使用单份模型入口的新部署，请先阅读[统一 RPL 模型推理与评测](src/fastsim_plugin_mission/evaluation/RPL_SINGLE_ENTRY.zh-CN.md)，
@@ -1298,3 +1301,6 @@ velocity_smoothing_scale: 1.0
 此前任一轮原版曾成功的23个资产，本轮新版均通过任务和录像末角检查。
 双方均成功的22组中，从开门节点开始规划到验收结束，仿真耗时逐对降幅中位数9.46%，墙钟耗时逐对降幅中位数7.25%。
 这属于固定资产与机器上的实测，不保证任意资产成功；主路径的一般环境障碍按捕获位置建模，尚不覆盖任意动态环境的未来运动。
+
+自定义 PoseMotion 的显式短距离 QP 接触退离见
+[接触退离 Motion](docs/reference/contact-exit-motion.zh-CN.md)。

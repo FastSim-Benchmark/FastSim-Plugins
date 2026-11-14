@@ -206,6 +206,7 @@ class RevoluteDoorExecution:
 
         self.push_contact = (PanelPushContact(robot, motion.contact, config.alignment_tolerance_m)
                              if motion.contact.mode == "push" else None)
+        self._push_retreat: Any = None
         self._held_positions: dict[str, float] = {}
         self._owned_joint_ids: tuple[str, ...] | None = None
         self._captured_hold_sources: Mapping[str, float] = MappingProxyType({})
@@ -2127,6 +2128,10 @@ class RevoluteDoorExecution:
         # The native detector owns completion and timestamp freshness. Its
         # fixed-lookahead return is unused: the reference below is adaptive.
         self.goal.update(state.measured_angle, state.timestamp)
+        if self._push_retreat is not None and abs(
+            state.measured_angle - self.motion.door.target_angle_rad
+        ) > self.goal.tolerance:
+            raise RuntimeError("door moved outside its goal tolerance during push retreat")
         if self.serial_handoff:
             self.handoff.goal_tolerance = self.goal.tolerance
         contact_witness = self._contact_witness.observe(state.obstacles)
@@ -2214,16 +2219,36 @@ class RevoluteDoorExecution:
                 or abs(state.measured_angle - self.handoff.push_start_angle) < 0.005
             ):
                 raise RuntimeError("door goal reached without geometric handoff and measured push progress")
-            return WholeBodyCommand(
-                dict(state.positions),
-                True,
-                state.measured_angle,
-                float("inf"),
-                grasp_error,
-                secondary_error,
-                self.secondary_goal_index,
-                ("push" if pushing else "pull") if self.handoff is None else self.handoff.stage,
-            )
+            retreat_done = True
+            if self.motion.push_retreat_distance_m:
+                from .push_retreat import PushRetreat
+
+                if self._push_retreat is None:
+                    panel, = [item for item in state.obstacles if item.name == self.motion.contact.geometry]
+                    inward = root.rotation @ panel.pose.rotation @ self.push_contact.side
+                    self._push_retreat = PushRetreat(root * current, inward, self.motion.push_retreat_distance_m)
+                retreat_done = self._push_retreat.reached(
+                    root * current, position_tolerance=self.config.alignment_tolerance_m,
+                    rotation_tolerance=self.config.alignment_tolerance_rad,
+                )
+                self.diagnostics["push_retreat"] = {
+                    "distance_m": self.motion.push_retreat_distance_m,
+                    "position_error_m": self._push_retreat.position_error,
+                    "rotation_error_rad": self._push_retreat.rotation_error,
+                    "target_world_se3": self._push_retreat.world_goal.homogeneous.tolist(),
+                    "complete": retreat_done,
+                }
+            if retreat_done:
+                return WholeBodyCommand(
+                    dict(state.positions),
+                    True,
+                    state.measured_angle,
+                    float("inf"),
+                    grasp_error,
+                    secondary_error,
+                    self.secondary_goal_index,
+                    ("push" if pushing else "pull") if self.handoff is None else self.handoff.stage,
+                )
         if self.serial_handoff and self.command_q is None:
             raise RuntimeError("serial release requires the previous issued command reference")
         tracking = pin.difference(self.robot.model, q, self.command_q)
@@ -2279,6 +2304,8 @@ class RevoluteDoorExecution:
             if self.handoff.phase == "pull":
                 cap = self._opening_reference_cap(hinge, axis, lookahead_point, lookahead_point, lookahead_frame)
                 lookahead = min(cap, self._single_compliance_lead)
+        elif self._push_retreat is not None:
+            lookahead = 0.
         else:
             lookahead = (0. if self.single_grasp_tracking and self._single_terminal_world is not None else
                          self._opening_lookahead(hinge, axis, lookahead_point, lookahead_point, lookahead_frame))
@@ -3012,10 +3039,14 @@ class RevoluteDoorExecution:
             # A panel pusher controls a real finger witness, not a welded TCP
             # or an opposing grasp. The remaining arm posture is regularized
             # by the numerical solver's existing joint preferences.
-            frame_targets = {}
-            point_tasks = (*point_tasks, PointTarget(
-                self.motion.ee, desired_ee.translation, local_point=local_tip, weight=2.0,
-            ))
+            if self._push_retreat is not None:
+                frame_targets = {self.motion.ee: root.inverse() * self._push_retreat.world_goal}
+                point_tasks = ()
+            else:
+                frame_targets = {}
+                point_tasks = (*point_tasks, PointTarget(
+                    self.motion.ee, desired_ee.translation, local_point=local_tip, weight=2.0,
+                ))
         if self.handoff is not None and self.handoff.entry_frame_target is not None:
             frame_targets[self.handoff.push.frame] = self.handoff.entry_frame_target
             point_tasks = ()

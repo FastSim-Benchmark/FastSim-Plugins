@@ -26,7 +26,7 @@ def test_actual_lula_live_object_root_and_attachment_chain_keep_world_delta(angl
         pose=PoseConfig(PoseSource.INLINE, PoseFrame.OBJECT, (root,), object='cup'),
         world_offset_m=(0., 0., .02)))
     frame = FrameId.world()
-    goals = plugin._captured_lula_pose_goals(planning, SimpleNamespace(), target,
+    goals = plugin._captured_world_pose_goals(planning, None, target,
         motion, (root,), frame, RobotRootState('robot', Pose(frame, (0., 0., 0.), (1., 0., 0., 0.))))
     goal = goals[0].poses['tcp']
     assert goal.position == pytest.approx((1., 3., 3.22), abs=1e-12)

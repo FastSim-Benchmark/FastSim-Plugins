@@ -584,6 +584,10 @@ class _NavigationControlAttempt:
     authority_admission_ms: float
 
 
+class _PreparedGeometryCapture(Protocol):
+    async def prepare(self, lease: PlanningCaptureLease) -> None: ...
+
+
 @dataclass(frozen=True, slots=True)
 class _CapturedMotionOutcome:
     positions: tuple[float, ...]
@@ -2350,7 +2354,8 @@ class MissionPlugin:
                     TaskSolverRole.NAVIGATION
                     if isinstance(motion, NavigationMotion)
                     else TaskSolverRole.WHOLEBODY
-                    if isinstance(motion, RevoluteDoorMotion)
+                    if (isinstance(motion, RevoluteDoorMotion)
+                        or (isinstance(motion, PoseMotion) and motion.contact_exit is not None))
                     else TaskSolverRole.ARM
                 )
                 previous = roles.setdefault(profile, role)
@@ -2390,6 +2395,8 @@ class MissionPlugin:
                 if isinstance(motion, RevoluteDoorMotion):
                     aliases.add(motion.door.object)
                     aliases.update(motion.robot_collision_exempt_objects)
+                if isinstance(motion, PoseMotion) and motion.contact_exit is not None:
+                    aliases.add(motion.contact_exit.object)
                 pose_targets = tuple(motion_pose_targets(motion).values())
                 if isinstance(motion, RevoluteDoorMotion) and motion_pose_target(motion) is not None:
                     pose_targets = (cast(PoseTarget, motion_pose_target(motion)),)
@@ -3422,13 +3429,14 @@ class MissionPlugin:
                         raise PluginContractError(solver_descriptor.error.message)
                     if Capability.ARM_MULTI_EE_MOTION_PLANNING not in solver_descriptor.value.capabilities:
                         raise PluginContractError("solver does not support simultaneous multi-EE motion planning")
-                if isinstance(motion, RevoluteDoorMotion):
+                if (isinstance(motion, RevoluteDoorMotion)
+                        or (isinstance(motion, PoseMotion) and motion.contact_exit is not None)):
                     native = session.wholebody_backend(profile)
                     if isinstance(native, SolverErr):
                         raise PluginContractError(native.error.message)
                     names = native.value.joint_names
                     if not isinstance(solver.config, WholeBodyQPConfig):
-                        raise PluginContractError("revolute_door requires a wholebody_qp profile")
+                        raise PluginContractError("door/contact exit requires a wholebody_qp profile")
                     if solver.config.dt + 1e-12 < 1.0 / target.descriptor.max_command_rate_hz:
                         raise PluginContractError("wholebody dt exceeds the granted target command rate")
                 else:
@@ -4425,6 +4433,8 @@ class MissionPlugin:
                                     keys.add(f"object:{self._attachment_entity_ids[attached.object]}")
                 if isinstance(motion, (PhysicalAttachmentMotion, CuroboAttachmentMotion)):
                     keys.add(f"object:{self._attachment_entity_ids[motion.object]}")
+                if isinstance(motion, PoseMotion) and motion.contact_exit is not None:
+                    keys.add(f"object:{self._pose_entity_ids[motion.contact_exit.object]}")
                 if isinstance(motion, RevoluteDoorMotion):
                     keys.add(f"object:{self._pose_entity_ids[motion.door.object]}")
                     keys.update(f"object:{self._pose_entity_ids[alias]}"
@@ -4757,6 +4767,13 @@ class MissionPlugin:
             or (physical_expected_motion_entities and target.entity_id not in physical_expected_motion_entities)
         ):
             raise PluginContractError("physical admission requires unprofiled joints and exact motion entities")
+        if isinstance(motion, PoseMotion) and motion.contact_exit is not None:
+            if isinstance(pose_candidates, Mapping) or not pose_candidates or len(pose_candidates) != 1:
+                raise PluginContractError("contact_exit requires exactly one admitted pose candidate")
+            from ._contact_exit_runtime import run_contact_exit
+
+            return await run_contact_exit(self, target=target, motion=motion, ordinal=ordinal,
+                                          pose_candidates=pose_candidates)
         if isinstance(motion, RevoluteDoorMotion):
             if isinstance(pose_candidates, Mapping):
                 raise PluginContractError("revolute_door cannot use multi-EE pose candidates")
@@ -5202,9 +5219,11 @@ class MissionPlugin:
                 )
                 request = PosePlanRequest(
                     start_state=start,
-                    goals=self._captured_lula_pose_goals(
+                    goals=self._captured_world_pose_goals(
                         planning,
-                        live,
+                        (self._fastsim_pose_transform(
+                            live.world_T_ee.target_T_source, self._captured_lula_world_frame(planning, target),
+                        ) if motion.target.pose.frame is PoseFrame.EE and live.world_T_ee is not None else None),
                         target,
                         motion,
                         pose_candidates,
@@ -5530,10 +5549,10 @@ class MissionPlugin:
             revision=planning.scene_state.sequence,
         )
 
-    def _captured_lula_pose_goals(
+    def _captured_world_pose_goals(
         self,
         planning: PlanningCaptureView,
-        live: PluginTargetView,
+        world_T_ee: Transform | None,
         target: _MissionTargetState,
         motion: PoseMotion,
         candidates: tuple[PoseEntry, ...],
@@ -5589,14 +5608,11 @@ class MissionPlugin:
                     expected_world_frame,
                 )
         elif frame is PoseFrame.EE:
-            if live.world_T_ee is None:
+            if world_T_ee is None:
                 raise PluginContractError(
                     f"public planning capture omitted the live EE transform for arm {motion.ee!r}"
                 )
-            base = self._fastsim_pose_transform(
-                live.world_T_ee.target_T_source,
-                expected_world_frame,
-            )
+            base = world_T_ee
         elif frame is not PoseFrame.WORLD:
             raise PluginContractError(f"Mission PoseMotion uses unsupported frame {frame.value!r}")
 
@@ -6045,12 +6061,12 @@ class MissionPlugin:
             raise PluginContractError("attached target requires a coherent world link pose")
         return links[0].link_id, self._fastsim_pose_transform(poses[0], worlds[0])
 
-    async def _capture_wholebody_step(
+    async def _capture_robot_world_step(
         self,
         *,
-        capture: WholeBodyCapture,
+        capture: _PreparedGeometryCapture,
         target_entity_id: str,
-        door_entity_id: str,
+        scene_entity_id: str,
         resources: AsyncExitStack,
         robot_collision_exempt_entities: tuple[str, ...] = (),
     ) -> PlanningRevalidationLease:
@@ -6071,7 +6087,7 @@ class MissionPlugin:
                     await capture.prepare(lease)
                     revalidation = await lease.revalidate(
                         expected_motion_entities=tuple(sorted(
-                            {target_entity_id, door_entity_id, *robot_collision_exempt_entities}, key=str.encode,
+                            {target_entity_id, scene_entity_id, *robot_collision_exempt_entities}, key=str.encode,
                         )),
                         timeout=self._motion_timeout_s,
                     )
@@ -6084,6 +6100,15 @@ class MissionPlugin:
                 resources.push_async_callback(pending.pop_all().aclose)
                 return revalidation
         raise AssertionError("wholebody capture retry budget exhausted without an outcome")
+
+    async def _capture_wholebody_step(
+        self, *, capture: WholeBodyCapture, target_entity_id: str, door_entity_id: str,
+        resources: AsyncExitStack, robot_collision_exempt_entities: tuple[str, ...] = (),
+    ) -> PlanningRevalidationLease:
+        return await self._capture_robot_world_step(
+            capture=capture, target_entity_id=target_entity_id, scene_entity_id=door_entity_id,
+            resources=resources, robot_collision_exempt_entities=robot_collision_exempt_entities,
+        )
 
     async def _submit_revolute_door_bounded(
         self,

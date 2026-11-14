@@ -28,6 +28,7 @@ from fastsim_plugin_mission.task.goals import (
 )
 from fastsim_plugin_mission.task.motions.axis_hold import decode_axis_hold, encode_axis_hold
 from fastsim_plugin_mission.task.motions.constraints import MotionConstraints
+from fastsim_plugin_mission.task.motions.contact_exit_config import decode_contact_exit, encode_contact_exit
 from fastsim_plugin_mission.task.motions.models import (
     AttachmentOperation,
     CuroboAttachmentMotion,
@@ -188,6 +189,9 @@ def _decode_motion(value: object, path: str) -> MotionConfig:
                 execution_mode=as_non_empty_string(
                     mapping.get("execution_mode", "solver_default"), child_path(path, "execution_mode"),
                 ),
+                push_retreat_distance_m=as_finite_float(
+                    mapping.get("push_retreat_distance_m", 0.0), child_path(path, "push_retreat_distance_m"),
+                ),
                 robot_collision_exempt_objects=tuple(as_sequence(
                     mapping.get("robot_collision_exempt_objects", []),
                     child_path(path, "robot_collision_exempt_objects"),
@@ -211,11 +215,13 @@ def _decode_motion(value: object, path: str) -> MotionConfig:
             reject_unknown_fields(
                 mapping,
                 {"name", "kind", "robot", "ee", "target", "solver_profile", "hold_axis", "grasp_object",
-                 "allow_boundary_collision", "withdrawal", "stationary_contact_links"},
+                 "allow_boundary_collision", "withdrawal", "stationary_contact_links", "contact_exit"},
                 path,
             )
             require_fields(mapping, {"name", "kind", "robot", "ee", "target"}, path)
             return PoseMotion(
+                contact_exit=decode_contact_exit(mapping["contact_exit"], child_path(path, "contact_exit"))
+                if "contact_exit" in mapping else None,
                 stationary_contact_links=tuple(
                     as_non_empty_string(item, child_path(path, "stationary_contact_links"))
                     for item in as_sequence(mapping.get("stationary_contact_links", []),
@@ -398,6 +404,8 @@ def encode_motion(value: MotionConfig) -> dict[str, object]:
         del door["constraints"]
         if value.execution_mode == "solver_default":
             del door["execution_mode"]
+        if value.push_retreat_distance_m == 0:
+            del door["push_retreat_distance_m"]
         if value.constraints is not None:
             door["constraints"] = value.constraints.to_dict()
         door["kind"] = value.kind.value
@@ -442,6 +450,8 @@ def encode_motion(value: MotionConfig) -> dict[str, object]:
         }
         if value.grasp_object is not None:
             result["grasp_object"] = value.grasp_object
+        if value.contact_exit is not None:
+            result["contact_exit"] = encode_contact_exit(value.contact_exit)
     elif isinstance(value, JointMotion):
         result = {
             "name": value.name,
