@@ -176,9 +176,11 @@ async def run_contact_exit(host: Any, *, target: Any, motion: Any, ordinal: int,
                     reference_q = capture.robot.configuration(capture.solver_positions(
                         {**physical_state, **reference_values},
                     ))
+                    measured_positions = capture.robot.positions(state.q)
+                    reference_holds = {name: measured_positions[name] for name in held}
                     rejected = await host._run_retained_thread(
                         f"contact-exit-reference:{ordinal}:{step}", playback._segment,
-                        reference_q, command, state.obstacles, held,
+                        reference_q, command, state.obstacles, reference_holds,
                     )
                     if rejected:
                         raise PluginContractError("contact exit acknowledged reference segment rejected: "+rejected)

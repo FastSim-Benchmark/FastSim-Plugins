@@ -68,7 +68,9 @@ The first fresh execution capture establishes measured separation history;
 uncommanded drift during planning is checked again against the same 2 mm ceiling
 and all ordinary collision constraints. The frozen path remains certified
 separately. Every proposed segment is checked from measured state and the
-acknowledged reference. Reference interpolation checks separation from its own
+acknowledged reference. Both checks use the fresh capture's held-axis positions;
+drive references for axes outside the Motion's command target remain unchanged.
+Reference interpolation checks separation from its own
 existing start; an outward measured drift does not turn that older start into a
 new measured regression. The actual-to-candidate segment retains measured best
 separation, and both checks retain retired contacts, the complete collision
