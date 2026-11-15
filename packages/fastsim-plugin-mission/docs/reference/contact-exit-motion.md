@@ -78,6 +78,12 @@ Applied references are tracked; only a rejection proven to have applied zero
 frames permits a bounded recapture and retry. Partial or unknown application,
 cancellation and changes to acknowledged references terminate this Motion.
 
+Prepared collision identities and pair indices are reused during playback;
+each sample still recomputes its world bounds and every enabled pair distance.
+Only active contacts keep best-separation history. This avoids copying ordinary
+scene history into each proposed branch without changing any clearance,
+penetration, retirement or capture-freshness rule.
+
 Success requires a later measured capture at the target and all declared
 contacts clear. Finishing the reference path alone is insufficient. The next
 ordinary cuRobo Motion must capture and plan independently; successful QP exit

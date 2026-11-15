@@ -61,7 +61,11 @@ class UnilateralContactGuard:
                     raise ValueError(f"contact exit initial penetration exceeds 2 mm: {pair!r}")
             elif gap < minimum_clearance_m:
                 raise ValueError(f"contact exit has an undeclared collision: {pair!r}")
-        self._last = initial
+        # Identities are validated once, but every later distance remains live.
+        # Only active contacts need a best-separation history. Keeping ordinary
+        # far pairs in every fork copies an entire scene for each short segment.
+        self._inventory = initial.keys()
+        self._last = {pair: initial[pair] for pair in self._active}
         self._separated: frozenset[CollisionPair] = frozenset()
 
     @property
@@ -73,6 +77,7 @@ class UnilateralContactGuard:
         result = object.__new__(type(self))
         result.minimum_clearance_m = self.minimum_clearance_m
         result._active = self._active
+        result._inventory = self._inventory
         result._last = dict(self._last)
         result._separated = self._separated
         return result
@@ -84,19 +89,27 @@ class UnilateralContactGuard:
         Its existing C0 is not a new physical observation. The separate actual
         to candidate segment still uses an unmodified measured-history fork.
         """
-        initial = _distances(initial_distances)
-        if initial.keys() != self._last.keys():
-            raise ValueError("contact exit collision inventory changed or omitted a pair")
+        initial = self._current(initial_distances)
         result = self.fork()
         for pair in self._active - self._separated:
             result._last[pair] = initial[pair]
         result.validate(initial)
         return result
 
-    def validate(self, distances: Mapping[CollisionPair, float]) -> None:
-        current = _distances(distances)
-        if current.keys() != self._last.keys():
+    def _current(self, distances: Mapping[CollisionPair, float]) -> dict[CollisionPair, float]:
+        if not isinstance(distances, Mapping) or distances.keys() != self._inventory:
             raise ValueError("contact exit collision inventory changed or omitted a pair")
+        # Equal keys already have the exact validated identities. Numeric values
+        # are checked and copied afresh; neither a distance nor clearance is cached.
+        current = {}
+        for pair, gap in distances.items():
+            if isinstance(gap, bool) or not isinstance(gap, (int, float)) or not math.isfinite(gap):
+                raise ValueError("contact exit distances must be finite signed metres")
+            current[pair] = float(gap)
+        return current
+
+    def validate(self, distances: Mapping[CollisionPair, float]) -> None:
+        current = self._current(distances)
         separated = set(self._separated)
         for pair, gap in current.items():
             if pair in self._active and pair not in self._separated:
@@ -110,5 +123,5 @@ class UnilateralContactGuard:
                 raise ValueError(f"contact exit collided outside an active contact: {pair!r}")
         # Compare against the best separation reached, so per-sample floating
         # point allowance cannot accumulate into physical inward motion.
-        self._last = {pair: max(self._last[pair], gap) for pair, gap in current.items()}
+        self._last = {pair: max(gap, current[pair]) for pair, gap in self._last.items()}
         self._separated = frozenset(separated)

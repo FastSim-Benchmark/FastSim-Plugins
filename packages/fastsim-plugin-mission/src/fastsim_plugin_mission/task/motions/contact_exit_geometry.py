@@ -5,9 +5,42 @@ import math
 from itertools import combinations
 from typing import Any
 
-from .bounded_frame_plan import _aabb_separated
 from .cartesian_frame_plan import _world_aabb
 from .contact_exit_guard import CollisionPair, UnilateralContactGuard
+
+
+def _indexed_separation(first: Any, second: Any, pairs: Any, threshold: float) -> Any:
+    """Evaluate the same conservative bound without expanding boxes per pair.
+
+    Only topology is prepared. Boxes, validity, scale and distances come from
+    this sample; unbounded or nonfinite bounds never certify separation.
+    """
+    import numpy as np
+
+    separated = np.zeros(len(pairs), dtype=bool)
+    if not len(pairs):
+        return separated
+
+    def packed(boxes: Any) -> tuple[Any, Any, Any, Any]:
+        valid = np.asarray([box is not None for box in boxes], dtype=bool)
+        low = np.asarray([box[0] if box is not None else (0., 0., 0.) for box in boxes])
+        high = np.asarray([box[1] if box is not None else (0., 0., 0.) for box in boxes])
+        scale = np.asarray([box[2] if box is not None else 1. for box in boxes])
+        return valid, low, high, scale
+
+    av, al, ah, asc = packed(first)
+    bv, bl, bh, bsc = packed(second)
+    # Bound temporary memory even for a full robot-by-scene inventory.
+    for offset in range(0, len(pairs), 65536):
+        a, b = pairs[offset:offset+65536].T
+        with np.errstate(over="ignore", invalid="ignore"):
+            separation = np.maximum(0., np.maximum(al[a]-bh[b], bl[b]-ah[a]))
+            lower_bound = np.linalg.norm(separation, axis=1)
+        tolerance = 64*np.finfo(float).eps*np.maximum(np.maximum(asc[a], bsc[b]), threshold)
+        separated[offset:offset+len(a)] = (
+            av[a] & bv[b] & np.isfinite(lower_bound) & (lower_bound > threshold+tolerance)
+        )
+    return separated
 
 
 class ContactExitGeometry:
@@ -23,6 +56,8 @@ class ContactExitGeometry:
         contact_frames: tuple[str, ...], config: Any, *,
         contact_bindings: tuple[tuple[str, tuple[str, ...]], ...] | None = None,
     ) -> None:
+        import numpy as np
+
         self.robot, self.obstacles = robot, obstacles
         self.clearance = max(.005, config.safe_distance-config.alignment_tolerance_m)
         geometry = robot.geometry.geometryObjects
@@ -55,6 +90,10 @@ class ContactExitGeometry:
         exclusions = {frozenset(pair) for pair in config.excluded_frame_pairs}
         self.self_pairs = tuple((i,j) for i,j in combinations(range(len(geometry)),2)
                                 if frozenset((self.frames[i], self.frames[j])) not in exclusions)
+        self._scene_indices = np.asarray(self.scene_pairs, dtype=np.intp).reshape(-1, 2)
+        self._self_indices = np.asarray(self.self_pairs, dtype=np.intp).reshape(-1, 2)
+        self._scene_keys = tuple((self.robot_names[i], self.obstacle_names[j]) for i,j in self.scene_pairs)
+        self._self_keys = tuple((self.robot_names[i], self.robot_names[j]) for i,j in self.self_pairs)
         self._bounds: dict[int, Any] = {}
 
     def distances(self, q: Any, obstacles: tuple[Any, ...] | None = None) -> dict[CollisionPair, float]:
@@ -72,17 +111,14 @@ class ContactExitGeometry:
         body_boxes = tuple(_world_aabb(shape, pose, self._bounds, -i-1)
                            for i,(shape,pose) in enumerate(bodies))
         world_boxes = tuple(_world_aabb(o.shape, o.pose, self._bounds, i+1) for i,o in enumerate(current))
-        scene_skip = _aabb_separated(tuple(body_boxes[i] for i,_ in self.scene_pairs),
-                                     tuple(world_boxes[j] for _,j in self.scene_pairs), self.clearance)
-        self_skip = _aabb_separated(tuple(body_boxes[i] for i,_ in self.self_pairs),
-                                    tuple(body_boxes[j] for _,j in self.self_pairs), self.clearance)
+        scene_skip = _indexed_separation(body_boxes, world_boxes, self._scene_indices, self.clearance)
+        self_skip = _indexed_separation(body_boxes, body_boxes, self._self_indices, self.clearance)
         values = {}
-        for (i,j), separated in zip(self.scene_pairs, scene_skip, strict=True):
-            pair = self.robot_names[i], self.obstacle_names[j]
+        for (i,j), pair, separated in zip(self.scene_pairs, self._scene_keys, scene_skip, strict=True):
             values[pair] = (self.clearance if separated and pair not in self.contacts
                             else distance(*bodies[i], current[j].shape, current[j].pose)[0])
-        for (i,j), separated in zip(self.self_pairs, self_skip, strict=True):
-            values[self.robot_names[i], self.robot_names[j]] = (
+        for (i,j), pair, separated in zip(self.self_pairs, self._self_keys, self_skip, strict=True):
+            values[pair] = (
                 self.clearance if separated else distance(*bodies[i], *bodies[j])[0])
         if not values or any(not math.isfinite(gap) for gap in values.values()):
             raise ValueError('contact exit distance inventory is empty or nonfinite')
