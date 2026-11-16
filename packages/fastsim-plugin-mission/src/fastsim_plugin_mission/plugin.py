@@ -5268,8 +5268,10 @@ class MissionPlugin:
                 trajectory = plan.trajectory
                 if plan.status is not PlanStatus.SUCCESS or trajectory is None:
                     raise PluginContractError(f"Mission Lula solver {profile!r} failed with status {plan.status.value}")
-                expected_generator = "CapturedKinematics+LulaCSpace"
-                if plan.diagnostics.get("generator") != expected_generator:
+                expected_generator = plan.diagnostics.get("generator")
+                if type(expected_generator) is not str or expected_generator not in {
+                    "CapturedKinematics+LulaCSpace", "CapturedKinematics+BoundedQuintic",
+                }:
                     raise PluginContractError(
                         f"Mission Lula solver {profile!r} did not identify the required captured C-space generator"
                     )

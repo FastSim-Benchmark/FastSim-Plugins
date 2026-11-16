@@ -6,6 +6,23 @@ cuRobo 和 Lula 的求解器声明支持 `motion.position_bounds: {joint: [lower
 Lula 可开放底盘 XY 并保持 yaw；坐标和限位语义见
 [固定模型](../interfaces/fixed-model.zh-CN.md)。
 
+## Lula 贴界路径的连续计时
+
+Captured Lula 先尝试为完整笛卡尔路径生成一条原生 C-space 轨迹。原生三次插值
+无法满足贴界平台段时，Mission 改用有界五次 B 样条，不再在每个 IK 路径点插入
+整组关节静止接点。起终点位置精确保留，起终点速度、加速度为零；位置控制点凸包
+和导数控制点凸包在采样前约束位置、速度、加速度及 jerk。
+
+该参考曲线改变了关节空间几何，因此必须在四倍指令采样频率及所有样条节点处，
+对全部具名末端按同一进度重新检查 FK。路径偏离最多为 0.1 mm 和 0.001 rad，
+作者指定更严格的终点容差时沿用更严格值。在原路径点预算内最多执行三次 IK
+细分；仍不能满足要求则拒绝规划，不恢复为逐点停顿。采用该计时时，诊断明确记录
+`CapturedKinematics+BoundedQuintic` 和 `mission_bounded_quintic_c2`。
+
+原生成功路径、捕获的保持关节、控制频率、碰撞语义和终点容差继续遵循原有契约。
+密集 FK 检查及连续参考曲线的导数约束，不构成碰撞证明，也不能直接保证 LINEAR
+指令回放的加速度和 jerk。
+
 带求解器的导航会把捕获的平面 yaw 原始关节限位映射到本次请求的世界朝向分支，
 通过 `NavigationPlanRequest.yaw_bounds` 传入原生 `PlanRequest.yaw_bounds`。
 映射偏移为 `world_start_yaw - current_raw_yaw`；目标朝向仍允许整圈等价。

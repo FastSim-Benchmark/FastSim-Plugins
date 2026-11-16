@@ -295,6 +295,22 @@ verifies held joints before projecting the full path to the granted controller.
 Tree planners require all physical loop-coupled joints to be locked in the selected
 motion profile. Joint-limit changes cannot replace a closed-loop mechanism model.
 
+Captured Lula first attempts one native C-space trajectory for the complete
+Cartesian path. If native cubic timing rejects a boundary plateau, Mission uses
+a bounded quintic B-spline instead of inserting stationary joins at each IK
+waypoint. Endpoint position, velocity and acceleration are exact; position
+control hulls and derivative control hulls bound position, velocity,
+acceleration and jerk before sampling. This reference changes joint-space
+geometry, so all named EEs are checked together at four times the command
+cadence and every spline knot. The path corridor is at most 0.1 mm and 0.001 rad,
+or the author's stricter endpoint tolerances. Up to three bounded IK refinements
+are allowed within the original waypoint budget; failure rejects the plan.
+Diagnostics identify `CapturedKinematics+BoundedQuintic` and
+`mission_bounded_quintic_c2` when this timing is used. Native successful paths,
+captured holds, controller cadence, collision semantics and endpoint tolerances
+retain their contracts. Dense FK checks and continuous reference derivatives do
+not certify collisions or the acceleration/jerk of LINEAR command playback.
+
 See [GoalSets](goalsets.md), [axis holds](axis-hold.md),
 [joint policy](motion-joint-policy.md) and [collision world](../interfaces/collision-world.md)
 for the existing numerical and capture contracts. Boundary contact permissions

@@ -40,9 +40,13 @@ from fastsim_plugin_mission.task.unisolver.backends.lula.captured_start import (
     time_recovery,
 )
 from fastsim_plugin_mission.task.unisolver.backends.lula.config import LulaConfig
+from fastsim_plugin_mission.task.unisolver.backends.lula.continuous_trajectory import (
+    ContinuousLulaTrajectory,
+    interpolated_targets,
+    validate_cartesian_reference,
+)
 from fastsim_plugin_mission.task.unisolver.backends.lula.segmented_trajectory import (
     SegmentedLulaTrajectory,
-    time_captured_waypoints,
 )
 from fastsim_plugin_mission.task.unisolver.core.attachments import (
     ArmContextError,
@@ -54,6 +58,7 @@ from fastsim_plugin_mission.task.unisolver.core.models import JointState, Pose, 
 from fastsim_plugin_mission.task.unisolver.core.motion import MotionConfiguration
 from fastsim_plugin_mission.task.unisolver.core.result import Err, Ok, Result
 from fastsim_plugin_mission.task.unisolver.solver_versions import require_solver_version
+from fastsim_plugin_mission.trajectory.model import TrajectoryError
 
 
 def _vector(value: Any) -> tuple[float, ...]:
@@ -130,6 +135,7 @@ class LulaBackend:
         self._profiles: tuple[LulaConfig, ...] = (config,)
         self._trajectory_config = _trajectory_config or config
         self._captured = bool(config.capture_lock_joints) or config.joint_weights is not None
+        self._continuous_timing_error: dict[str, str] | None = None
         self._bindings = bindings_loader()
         if self._captured:
             require_solver_version("fastsim-kinematics")
@@ -524,6 +530,7 @@ class LulaBackend:
         if request.allow_boundary_collision != "none":
             return _motion_error("Lula does not support per-motion boundary contact")
         with self._lock:
+            self._continuous_timing_error = None
             if self._closed:
                 return _motion_error("Lula backend is closed")
             if not self._captured_locks_ready:
@@ -586,6 +593,10 @@ class LulaBackend:
                 ):
                     failures += 1
                     continue
+                continuous = isinstance(native, ContinuousLulaTrajectory) or (
+                    isinstance(native, CapturedStartTrajectory)
+                    and any(isinstance(segment, ContinuousLulaTrajectory) for segment in native.segments)
+                )
                 return MotionPlanResult(
                     status=PlanStatus.SUCCESS,
                     trajectory=trajectory,
@@ -594,11 +605,12 @@ class LulaBackend:
                     position_error=position_error,
                     rotation_error=rotation_error,
                     diagnostics={
-                        "generator": "CapturedKinematics+LulaCSpace"
-                        if self._captured
-                        else "LulaTaskSpaceTrajectoryGenerator",
+                        "generator": ("CapturedKinematics+BoundedQuintic" if continuous
+                                      else "CapturedKinematics+LulaCSpace" if self._captured
+                                      else "LulaTaskSpaceTrajectoryGenerator"),
                         "task_space_interpolation": "linear",
-                        "time_parameterization": "lula_time_optimal",
+                        "time_parameterization": "mission_bounded_quintic_c2" if continuous else "lula_time_optimal",
+                        "cartesian_curve_revalidated": continuous,
                         "boundary_stop_count": len(native.segments) - 1
                         if isinstance(native, SegmentedLulaTrajectory) else 0,
                         "captured_start_recovery_intervals": 1 if isinstance(native, CapturedStartTrajectory) else 0,
@@ -616,6 +628,8 @@ class LulaBackend:
                     "collision_checked": False,
                     "attempted_goals": len(request.goals),
                     "failed_goals": failures,
+                    **({"continuous_timing_error": self._continuous_timing_error}
+                       if self._continuous_timing_error is not None else {}),
                 },
             )
 
@@ -655,6 +669,7 @@ class LulaBackend:
         )
         if waypoints is None:
             return None
+        active_waypoints = waypoints
         if self._trajectory_joint_names != self._joint_names:
             np = self._bindings.numpy
             values = np.asarray(waypoints)
@@ -663,13 +678,87 @@ class LulaBackend:
                 values[:, active[name]] if name in active else np.full(len(values), self._solver.locks[name])
                 for name in self._trajectory_joint_names
             ])
-        native = time_captured_waypoints(
-            self._trajectory_generator, waypoints, self._trajectory_joint_names,
-            self._solver.effective_bounds, self.config.interpolation_dt, self._bindings.numpy,
-        )
+        # Do not manufacture stationary joins at bound-touching IK waypoints.
+        # Native Lula remains the unchanged fast path. If its cubic cannot
+        # respect a boundary plateau, use a bounded C2 reference and recertify
+        # the complete Cartesian path before accepting it.
+        native = self._trajectory_generator.compute_c_space_trajectory(waypoints)
+        if native is None:
+            native = self._continuous_captured_trajectory(active_waypoints, start_poses, goals)
         if native is None or connector is None:
             return native
         return CapturedStartTrajectory(connector, native, measured, self.config.interpolation_dt)
+
+    def _trajectory_limit_values(self, name: str) -> tuple[float, ...] | None:
+        values = cast(tuple[float, ...] | None, getattr(self.config, name))
+        if values is None or self._trajectory_joint_names == self._joint_names:
+            return values
+        defaults = getattr(self._trajectory_config, name)
+        if defaults is None:
+            return None
+        by_name = dict(zip(self._trajectory_joint_names, defaults, strict=True))
+        by_name.update(zip(self._joint_names, values, strict=True))
+        return tuple(by_name[joint] for joint in self._trajectory_joint_names)
+
+    def _continuous_captured_trajectory(
+        self, waypoints: Any, start: Mapping[str, Pose], goals: Mapping[str, Pose],
+    ) -> ContinuousLulaTrajectory | None:
+        np = self._bindings.numpy
+        quantities = tuple(self._trajectory_limit_values(f"cspace_{name}_limits")
+                           for name in ("velocity", "acceleration", "jerk"))
+        if any(values is None for values in quantities):
+            self._continuous_timing_error = {
+                "code": "MISSING_LIMITS", "message": "continuous timing requires V/A/J limits",
+            }
+            return None
+        values = np.asarray(waypoints, dtype=float)
+        position_tolerance = min(1e-3 if self.config.position_tolerance is None
+                                 else self.config.position_tolerance, 1e-4)
+        rotation_tolerance = min(1e-2 if self.config.orientation_tolerance is None
+                                 else self.config.orientation_tolerance, 1e-3)
+        for refinement in range(4):
+            layout = {name: i for i, name in enumerate(self._joint_names)}
+            full = np.column_stack([
+                values[:, layout[name]] if name in layout else np.full(len(values), self._solver.locks[name])
+                for name in self._trajectory_joint_names
+            ])
+            try:
+                velocity, acceleration, jerk = quantities
+                assert velocity is not None and acceleration is not None and jerk is not None
+                curve = ContinuousLulaTrajectory(
+                    full, self._trajectory_joint_names, self._solver.effective_bounds,
+                    velocity, acceleration, jerk, self.config.interpolation_dt, self.config.min_time_span,
+                    self.config.max_trajectory_waypoints, np,
+                )
+            except TrajectoryError as error:
+                self._continuous_timing_error = {"code": error.code, "message": str(error)}
+                return None
+            if validate_cartesian_reference(
+                curve, self._solver, self._trajectory_joint_names, self._joint_names, start, goals,
+                position_tolerance, rotation_tolerance, np,
+            ):
+                self._continuous_timing_error = None
+                return curve
+            if refinement == 3 or 2 * len(values) - 1 > self.config.max_trajectory_waypoints:
+                break
+            refined = []
+            for index in range(len(values) - 1):
+                refined.append(values[index])
+                targets = interpolated_targets(start, goals, (index + .5) / (len(values) - 1), np)
+                midpoint, success = self._solver.compute_multi_frame_inverse_kinematics(
+                    targets=targets, warm_start=values[index], position_tolerance=1e-5, orientation_tolerance=1e-4,
+                )
+                if not success:
+                    self._continuous_timing_error = {
+                        "code": "REFINEMENT_IK", "message": "bounded Cartesian refinement failed",
+                    }
+                    return None
+                refined.append(midpoint)
+            values = np.asarray([*refined, values[-1]])
+        self._continuous_timing_error = {
+            "code": "CARTESIAN_PATH", "message": "continuous curve exceeds Cartesian corridor",
+        }
+        return None
 
     def plan_to_joints(self, request: JointPlanRequest) -> MotionPlanResult:
         del request
@@ -734,11 +823,12 @@ class LulaBackend:
         # bounded interval count whose resulting period is no faster than the
         # configured command cadence; using ceil() would silently exceed a
         # 60 Hz target whenever the native duration is not an exact multiple.
-        intervals = (native.sample_intervals if isinstance(native, SegmentedLulaTrajectory)
+        intervals = (native.sample_intervals if isinstance(native, (SegmentedLulaTrajectory, ContinuousLulaTrajectory))
                      else max(1, math.floor(duration / self.config.interpolation_dt)))
         if intervals + 1 > self.config.max_trajectory_waypoints:
             return None
-        dt = native.period if isinstance(native, SegmentedLulaTrajectory) else duration / intervals
+        dt = (native.period if isinstance(native, (SegmentedLulaTrajectory, ContinuousLulaTrajectory))
+              else duration / intervals)
         position: list[tuple[float, ...]] = []
         velocity: list[tuple[float, ...]] = []
         for index in range(intervals + 1):
