@@ -1,6 +1,6 @@
 schema: fastsim-component/2
 id: plugin://fastsim/button-fluid-environment
-version: 0.1.48
+version: 0.1.49
 kind: plugin
 capabilities: []
 defaults: {}
@@ -10,7 +10,7 @@ semantics:
     runtime:
       api_version: fastsim-plugin-runtime/1
       distribution: fastsim-plugin-mission
-      distribution_version: 0.1.48
+      distribution_version: 0.1.51
       entry_point: fastsim.button-fluid-environment
       value: fastsim_plugin_mission.evaluation.button_fluid_effect:plugin_factory
     services:

@@ -12,10 +12,10 @@ from fastsim_model.wire import actions_from_wire, observation_to_wire, pack, unp
 from fastsim_model_adapter_spi import ModelAdapterDescriptor, model_adapter_capability_digest
 from fastsim_model_transport_spi import InferenceRequest, InferenceResponse
 
-from .._contract import PLUGIN_VERSION
+from .._contract import DISTRIBUTION_VERSION
 
 ADAPTER_ID = "model-adapter://fastsim/configured-sdk"
-ADAPTER_VERSION = "0.1.19"
+ADAPTER_VERSION = "0.1.20"
 CODEC = "fastsim-model-msgpack/1"
 _TARGET_FIELDS = frozenset(("binding_role", "resource_group", "controller_id", "command_space_id", "space"))
 _TARGET_SCHEMA = {
@@ -49,7 +49,7 @@ _DESCRIPTOR = ModelAdapterDescriptor(
     output_capabilities=("configured.control-intent@1",),
     config_schema=ADAPTER_SCHEMA,
     distribution="fastsim-plugin-mission",
-    distribution_version=PLUGIN_VERSION,
+    distribution_version=DISTRIBUTION_VERSION,
     entry_point_name=ADAPTER_ID,
     entry_point_value="fastsim_plugin_mission.evaluation.sdk_adapter:adapter_factory",
 )

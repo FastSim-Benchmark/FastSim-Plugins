@@ -438,6 +438,7 @@ class _CheckpointConfig:
     before_node: str
     path: Path
     additional: tuple[_CheckpointBoundary, ...] = ()
+    allow_simulation_wait: bool = False
 
     @property
     def boundaries(self) -> tuple[_CheckpointBoundary, ...]:
@@ -971,7 +972,7 @@ def _checkpoint_config(value: object) -> _CheckpointConfig | None:
         return None
     if not isinstance(value, Mapping):
         raise PluginContractError("checkpoint must be a mapping")
-    unknown = sorted(set(value) - {"enabled", "before_node", "path", "additional"})
+    unknown = sorted(set(value) - {"enabled", "before_node", "path", "additional", "allow_simulation_wait"})
     if unknown:
         raise PluginContractError(f"checkpoint contains unknown field {unknown[0]!r}")
     enabled = value.get("enabled", False)
@@ -981,6 +982,10 @@ def _checkpoint_config(value: object) -> _CheckpointConfig | None:
         if set(value) != {"enabled"}:
             raise PluginContractError("disabled checkpoint config may contain only enabled: false")
         return None
+
+    allow_simulation_wait = value.get("allow_simulation_wait", False)
+    if type(allow_simulation_wait) is not bool:
+        raise PluginContractError("checkpoint.allow_simulation_wait must be a boolean")
 
     def boundary(document: Mapping[str, object], prefix: str) -> _CheckpointBoundary:
         unknown_boundary = sorted(set(document) - {"before_node", "path"})
@@ -1021,6 +1026,7 @@ def _checkpoint_config(value: object) -> _CheckpointConfig | None:
         before_node=primary.before_node,
         path=primary.path,
         additional=tuple(additional),
+        allow_simulation_wait=allow_simulation_wait,
     )
 
 
@@ -2169,7 +2175,11 @@ class MissionPlugin:
             )
         if self._resume_checkpoint_boundary is not None:
             assert self._blueprint is not None
-            self._blueprint.resume_before_node(self._resume_checkpoint_boundary[0].before_node)
+            assert self._checkpoint_config is not None
+            self._blueprint.resume_before_node(
+                self._resume_checkpoint_boundary[0].before_node,
+                allow_simulation_wait=self._checkpoint_config.allow_simulation_wait,
+            )
             self._motion_ordinal = self._resume_motion_count
             self._blueprint_motions_completed = self._resume_motion_count
             self._blueprint_actions_completed = self._resume_checkpoint_boundary[1] - 1
@@ -2212,16 +2222,17 @@ class MissionPlugin:
         config = self._checkpoint_config
         if config is None:
             return ()
-        order = task.blueprint.linear_action_nodes()
+        order = task.blueprint.linear_action_nodes(allow_simulation_wait=config.allow_simulation_wait)
         if order is None:
             raise PluginContractError(
                 "checkpoints require a stateless serial Action graph; concurrent or data-dependent graphs "
                 "need matching global workflow state"
             )
+        action_order = tuple(node_id for node_id in order if task.blueprint.nodes[node_id].kind == "action")
         resolved: list[tuple[_CheckpointBoundary, int]] = []
         for boundary in config.boundaries:
             matches = tuple(
-                ordinal for ordinal, node_id in enumerate(order, start=1) if node_id == boundary.before_node
+                ordinal for ordinal, node_id in enumerate(action_order, start=1) if node_id == boundary.before_node
             )
             if len(matches) != 1:
                 raise PluginContractError(

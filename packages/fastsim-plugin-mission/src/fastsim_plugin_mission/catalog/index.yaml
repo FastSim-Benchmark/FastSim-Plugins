@@ -59,9 +59,12 @@ components:
         manifest: ../evaluation/catalog/configured-sdk-0.1.18.yaml
         sha256: 87e504b113a527b5992ec052c38252d32f85376c2f875c858edec7c5b4a6033b
       0.1.19:
-        manifest: ../evaluation/catalog/configured-sdk.yaml
+        manifest: ../evaluation/catalog/configured-sdk-0.1.19.yaml
         sha256: b097f4c40932b4f923263f40122af9a6ef6925175b3dea63e1d6c1470dba445b
-    stable: 0.1.19
+      0.1.20:
+        manifest: ../evaluation/catalog/configured-sdk.yaml
+        sha256: c60a5266f8009031f6053561de1a29115ff046a13967bb512a589467fc6e1d18
+    stable: 0.1.20
   plugin://fastsim/button-fluid-environment:
     releases:
       0.1.34:
@@ -107,9 +110,12 @@ components:
         manifest: button-fluid-environment-0.1.47.yaml
         sha256: 6e7d33c8afa7c9cd8d979ab22a3f5539dd6b72509fc4eab70a55ffd87137be41
       0.1.48:
-        manifest: button-fluid-environment.yaml
+        manifest: button-fluid-environment-0.1.48.yaml
         sha256: 8df8bdbc4965f320545053e15608770751c707cce10d63b4ad9884e2659bb658
-    stable: 0.1.48
+      0.1.49:
+        manifest: button-fluid-environment.yaml
+        sha256: ebc83bfe5770fc17ec96cd9d12e17399509a98a131db434a4c3132a3f6849e64
+    stable: 0.1.49
   plugin://fastsim/mission:
     releases:
       0.1.10:
@@ -251,9 +257,12 @@ components:
         manifest: mission-0.1.47.yaml
         sha256: 36725b90a778f4e95824ae811d013cb8ca5534464397907123991c7b1859c8fa
       0.1.48:
-        manifest: mission.yaml
+        manifest: mission-0.1.48.yaml
         sha256: dc1f2f8ed7f1ffc443b3e96089340d6c8c3572b9b9498a67f0a3c30a9ba94c18
-    stable: 0.1.48
+      0.1.49:
+        manifest: mission.yaml
+        sha256: 4c3fe14009eb06cc31cb4eacafa56788b64d3a40fb5d7cd6d4693a7b09dd9264
+    stable: 0.1.49
   plugin://fastsim/mission-evaluation:
     releases:
       0.1.17:
@@ -350,13 +359,19 @@ components:
         manifest: mission-evaluation-0.1.47.yaml
         sha256: bccbe4bf430ebe609f5201b6006f8049573b1fe102d4fd1d03f4f3bccf86c3df
       0.1.48:
-        manifest: mission-evaluation.yaml
+        manifest: mission-evaluation-0.1.48.yaml
         sha256: 5828b2b133e6f69e7d72ea66d758089505a0ec0a10bf2e27990ff381cb121859
-    stable: 0.1.48
+      0.1.49:
+        manifest: mission-evaluation.yaml
+        sha256: d3b396942676f090793e85391d2de77d846d8b1147da5a35419c496533a8bda0
+    stable: 0.1.49
   plugin://fastsim/reactive-environment:
     releases:
       0.1.48:
-        manifest: reactive-environment.yaml
+        manifest: reactive-environment-0.1.48.yaml
         sha256: fe7dab661292ecf605d3a197e38046d26491653c723ea096bb3fcc257fb10a5c
-    stable: 0.1.48
+      0.1.49:
+        manifest: reactive-environment.yaml
+        sha256: 84aa2d95ca7d91d0fb84559f707c241445dc9205b295e54a3b697f729425805c
+    stable: 0.1.49
 schema: fastsim-registry-index/1

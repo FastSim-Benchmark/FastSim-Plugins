@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fastsim-plugin-mission"
-version = "0.1.50"
+version = "0.1.51"
 description = "FastSim Mission Task execution plugin"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"

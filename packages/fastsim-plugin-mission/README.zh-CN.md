@@ -324,7 +324,12 @@ blueprint:
 独立规划运动保留严格世界重校验，动态世界中的证据可能失效而导致失败。
 配置式粒子发射器只能使用一次，直到显式 checkpoint 恢复回退其状态；普通回边不重置发射计数。
 控制或效果无法证明已经结束时，整个执行终止。`checkpoint.before_node` 只支持
-编译器证明为单条固定 Action 路径的启动恢复。运行中恢复使用 `kind: checkpoint`，
+编译器证明为单条固定 Action 路径的启动恢复。显式设置默认关闭的
+`checkpoint.allow_simulation_wait: true` 后，同一条静态路径也可以包含
+`simulation_wait`。快照仍只在 Action 开始前保存和恢复；恢复时跳过前缀等待，
+后缀等待保留原模拟时长和墙钟超时。等待不计入 Action 或 Motion 数。
+分支、并发、循环、子图及动态工作流状态仍拒绝。恢复要求原 Plan、backend 和 world
+一致；检查点后缀只是诊断回放，不能计作从初始化开始的全流程成功。运行中恢复使用 `kind: checkpoint`，
 声明 `operation: save/restore`；只有恢复节点设置 `max_restores` 和 `exhausted` 出口。
 参见[完整示例](examples/blueprint/checkpoint-recovery.yaml)。
 

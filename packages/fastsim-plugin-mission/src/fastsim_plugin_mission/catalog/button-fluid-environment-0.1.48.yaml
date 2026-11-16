@@ -1,0 +1,57 @@
+schema: fastsim-component/2
+id: plugin://fastsim/button-fluid-environment
+version: 0.1.48
+kind: plugin
+capabilities: []
+defaults: {}
+semantics:
+  plugin:
+    role: data_consumer
+    runtime:
+      api_version: fastsim-plugin-runtime/1
+      distribution: fastsim-plugin-mission
+      distribution_version: 0.1.48
+      entry_point: fastsim.button-fluid-environment
+      value: fastsim_plugin_mission.evaluation.button_fluid_effect:plugin_factory
+    services:
+      required:
+      - scene.query
+      - fluid.emitters
+      - event.publish
+      optional: []
+    bindings:
+      allowed_entity_kinds:
+      - articulation
+      implicit: scenario_aliases
+      mode: dynamic
+config_schema:
+  type: object
+  properties:
+    entity_id:
+      type: string
+    joint_id:
+      type: string
+    emitter_id:
+      type: string
+    press_threshold_m:
+      type: number
+      exclusiveMinimum: 0
+    output_directory:
+      type: string
+    poll_s:
+      type: number
+      exclusiveMinimum: 0
+    press_direction:
+      type: integer
+      enum:
+      - -1
+      - 1
+  required:
+  - entity_id
+  - joint_id
+  - emitter_id
+  - press_threshold_m
+  - output_directory
+  additionalProperties: false
+variants:
+  '*': {}

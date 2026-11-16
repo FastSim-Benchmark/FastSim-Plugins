@@ -30,7 +30,13 @@ Subscriptions close on completion, failure, timeout or cancellation. No metric
 configuration is needed. Results record start/end/elapsed simulation time,
 generation and publication sequences. Dispatcher pause prevents new nodes;
 it does not pause physics or an active wait. Serial Action settling permits
-interleaved waits; physical checkpoint resume still requires Action-only chains.
+interleaved waits. File checkpoint resume defaults to Action-only chains. Explicit
+`checkpoint.allow_simulation_wait: true` admits a compiler-proven static serial
+Action/wait chain, with boundaries only before Actions. Prefix waits are skipped;
+suffix waits retain original durations and timeouts. Waits never change Action,
+Motion or payload-prefix accounting. Dynamic state, branches, cycles, concurrency
+and subgraphs remain rejected, and original Plan/backend/world identity checks
+still apply. Suffix replay does not qualify as a full run.
 
 Nodes are keyed directly under `task`. Reserved metadata keys are `schema`, `name`,
 `entry`, `inputs`, `outputs`, `limits` and `subgraphs`. Node IDs use

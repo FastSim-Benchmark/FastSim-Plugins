@@ -343,7 +343,14 @@ world revalidation and may fail with stale evidence in a changing world.
 Configured particle emitters remain single-use until an explicit checkpoint
 restore rewinds their state; a return edge alone does not reset emission counters. Unknown control/effect settlement ends the execution.
 `checkpoint.before_node` accepts a node ID only when the compiler proves one
-sequential path of fixed Action nodes for startup resume. In-run recovery uses
+sequential path of fixed Action nodes for startup resume. With the default-off
+`checkpoint.allow_simulation_wait: true`, that same static path may also contain
+`simulation_wait` nodes. Checkpoints still save and resume only immediately before
+an Action: prefix waits are skipped on resume, while suffix waits retain their
+original simulation durations and wall-clock timeouts. Waits do not count as
+Actions or Motions. Branches, concurrency, cycles, subgraphs and dynamic workflow
+state remain rejected. Resume requires the original Plan, backend and world; a
+checkpoint suffix is a diagnostic replay, not a complete run from initialization. In-run recovery uses
 `kind: checkpoint` nodes with `operation: save/restore`; only restore nodes declare
 `max_restores` and an `exhausted` outlet. See the
 [complete example](examples/blueprint/checkpoint-recovery.yaml).

@@ -25,7 +25,11 @@ brew:
 `scene.query` 和 `observations`；运行或 generation 变化、证据回退会导致失败。
 完成、失败、超时和取消都会关闭订阅，无需配置评估指标。结果记录起止及累计仿真
 时间、generation 和发布序号。调度器暂停仅阻止新节点，不会暂停物理仿真或已开始的
-等待。串行动作稳定检查支持插入等待；物理检查点恢复仍要求纯 Action 链。
+等待。串行动作稳定检查支持插入等待；文件检查点恢复默认仍要求纯 Action 链。
+显式启用 `checkpoint.allow_simulation_wait: true` 后，只接纳编译器证明的静态
+Action/等待单链，边界仍只能在 Action 前。恢复跳过前缀等待，后缀保留原时长和
+超时；等待不改变 Action、Motion 和载荷前缀计数。动态状态、分支、循环、并发
+及子图仍拒绝，原 Plan/backend/world 身份校验不变。后缀回放不能作为全流程成功。
 
 节点直接以 ID 放在 `task` 下。`schema`、`name`、`entry`、`inputs`、`outputs`、
 `limits`、`subgraphs` 是保留的元数据键，不能用作节点 ID。节点 ID 遵循

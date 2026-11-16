@@ -2,7 +2,8 @@
 
 PLUGIN_ID = "plugin://fastsim/mission"
 EVALUATION_PLUGIN_ID = "plugin://fastsim/mission-evaluation"
-PLUGIN_VERSION = "0.1.48"
+PLUGIN_VERSION = "0.1.49"
+DISTRIBUTION_VERSION = "0.1.51"
 PLUGIN_API_VERSION = "fastsim-plugin-runtime/1"
 
 REQUIRED_SERVICE_KEYS = (

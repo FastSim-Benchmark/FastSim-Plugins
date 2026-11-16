@@ -189,3 +189,12 @@ def test_grasp_assist_opt_in_requests_scene_command_without_robot_control(tmp_pa
     assert plugin["access"]["control"] == {}
     assert "scene.command" in plugin["access"]["services"]
     assert "control" not in plugin["access"]["services"]
+
+
+@pytest.mark.parametrize("opt_in", [False, True])
+def test_static_wait_checkpoint_opt_in_survives_public_compilation(tmp_path, opt_in):
+    checkpoint = {"enabled": True, "before_node": "place", "path": "before-place.fsc",
+                  "allow_simulation_wait": opt_in}
+    path, _ = _project(tmp_path, manifest_name="mission.yaml", config={"checkpoint": checkpoint})
+    compiled = load_project(path).compiler().compile_file(path)
+    assert thaw(compiled.execution_plan.plugins)["mission"]["config"]["checkpoint"] == checkpoint

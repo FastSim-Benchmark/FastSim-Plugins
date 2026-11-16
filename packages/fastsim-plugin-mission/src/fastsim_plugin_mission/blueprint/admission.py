@@ -231,9 +231,10 @@ def admit_blueprint(
                 "ACTION_REQUIRED", f"$.{leaf.node_id}.kind", "physical leaves must contain an Action"
             )
     entries: list[AdmittedExecutionUnit] = []
-    linear = blueprint.linear_action_nodes()
+    linear = blueprint.linear_action_nodes(allow_simulation_wait=True)
     leaves = blueprint.leaves if linear is None else tuple(
-        next(leaf for leaf in blueprint.leaves if leaf.node_id == node_id) for node_id in linear
+        next(leaf for leaf in blueprint.leaves if leaf.node_id == node_id)
+        for node_id in linear if blueprint.nodes[node_id].kind == "action"
     )
     for ordinal, leaf in enumerate(leaves, start=1):
         name = _unit_name(leaf.graph_path, leaf.node_id, leaf.member_id)

@@ -671,10 +671,15 @@ class BlueprintRuntime:
             result[name] = thaw_value(value)
         return result
 
-    def resume_before_node(self, node_id: str) -> None:
+    def resume_before_node(self, node_id: str, *, allow_simulation_wait: bool = False) -> None:
         """Resume only after the host has verified a matching physical checkpoint."""
-        order = self.blueprint.linear_action_nodes()
-        if self._state != "ready" or order is None or node_id not in order:
+        if type(allow_simulation_wait) is not bool:
+            raise TypeError("allow_simulation_wait must be a boolean")
+        order = self.blueprint.linear_action_nodes(allow_simulation_wait=allow_simulation_wait)
+        if (
+            self._state != "ready" or order is None or node_id not in order
+            or self.blueprint.nodes[node_id].kind != "action"
+        ):
             raise BlueprintExecutionError("CHECKPOINT_GRAPH_INVALID", "resume requires a ready stateless serial graph")
         self._entry = node_id
         self._emit("execution.resumed", before_node=node_id, skipped_nodes=list(order[:order.index(node_id)]))
