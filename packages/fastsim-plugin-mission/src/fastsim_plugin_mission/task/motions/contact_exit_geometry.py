@@ -1,10 +1,10 @@
 """Complete pair inventory with exact contact gaps and conservative far-pair bounds."""
 from __future__ import annotations
 
-import math
 from itertools import combinations
 from typing import Any
 
+from ._contact_exit_distances import _DistanceInventory, _DistanceSample
 from .cartesian_frame_plan import _world_aabb
 from .contact_exit_guard import CollisionPair, UnilateralContactGuard
 
@@ -94,9 +94,16 @@ class ContactExitGeometry:
         self._self_indices = np.asarray(self.self_pairs, dtype=np.intp).reshape(-1, 2)
         self._scene_keys = tuple((self.robot_names[i], self.obstacle_names[j]) for i,j in self.scene_pairs)
         self._self_keys = tuple((self.robot_names[i], self.robot_names[j]) for i,j in self.self_pairs)
+        self._inventory = _DistanceInventory(self._scene_keys+self._self_keys)
+        self._contact_indices = np.asarray([index for index, pair in enumerate(self._scene_keys)
+                                           if pair in self.contacts], dtype=np.intp)
         self._bounds: dict[int, Any] = {}
 
     def distances(self, q: Any, obstacles: tuple[Any, ...] | None = None) -> dict[CollisionPair, float]:
+        return dict(self._sample(q, obstacles))
+
+    def _sample(self, q: Any, obstacles: tuple[Any, ...] | None = None) -> _DistanceSample:
+        import numpy as np
         from fastsim_wholebody_qp.model import distance
 
         current = self.obstacles if obstacles is None else obstacles
@@ -113,16 +120,15 @@ class ContactExitGeometry:
         world_boxes = tuple(_world_aabb(o.shape, o.pose, self._bounds, i+1) for i,o in enumerate(current))
         scene_skip = _indexed_separation(body_boxes, world_boxes, self._scene_indices, self.clearance)
         self_skip = _indexed_separation(body_boxes, body_boxes, self._self_indices, self.clearance)
-        values = {}
-        for (i,j), pair, separated in zip(self.scene_pairs, self._scene_keys, scene_skip, strict=True):
-            values[pair] = (self.clearance if separated and pair not in self.contacts
-                            else distance(*bodies[i], current[j].shape, current[j].pose)[0])
-        for (i,j), pair, separated in zip(self.self_pairs, self._self_keys, self_skip, strict=True):
-            values[pair] = (
-                self.clearance if separated else distance(*bodies[i], *bodies[j])[0])
-        if not values or any(not math.isfinite(gap) for gap in values.values()):
-            raise ValueError('contact exit distance inventory is empty or nonfinite')
-        return values
+        values = np.full(len(self._inventory.pairs), self.clearance)
+        scene_skip[self._contact_indices] = False
+        for index in np.flatnonzero(~scene_skip):
+            i, j = self.scene_pairs[int(index)]
+            values[index] = distance(*bodies[i], current[j].shape, current[j].pose)[0]
+        for index in np.flatnonzero(~self_skip):
+            i, j = self.self_pairs[int(index)]
+            values[len(self.scene_pairs)+index] = distance(*bodies[i], *bodies[j])[0]
+        return _DistanceSample(self._inventory, values)
 
     def start_guard(self, q: Any) -> UnilateralContactGuard:
-        return UnilateralContactGuard(self.distances(q), self.contacts, minimum_clearance_m=self.clearance)
+        return UnilateralContactGuard(self._sample(q), self.contacts, minimum_clearance_m=self.clearance)

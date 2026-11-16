@@ -1,7 +1,6 @@
 """Measured-state playback separates observed contact history from future proposals."""
 from __future__ import annotations
 
-import math
 from collections.abc import Mapping
 from typing import Any
 
@@ -24,25 +23,19 @@ class ContactExitPlayback:
 
     def _segment(self, start: Any, end: Any, obstacles: tuple[Any, ...], held: Mapping[str, float], *,
                  measured_start: bool = False) -> str | None:
-        import numpy as np
-        import pinocchio as pin
-
-        failed = self.planner.validate_segment(start, end, obstacles, held, measured_start=measured_start)
-        if failed:
-            return failed
         branch = (self.measured_guard.fork() if measured_start else
-                  self.measured_guard._reference_branch(self.plan.geometry.distances(start, obstacles)))
-        delta = pin.difference(self.robot.model, start, end)
-        subdivisions = max(1, math.ceil(float(np.max(np.abs(delta), initial=0.))/.01))
-        if subdivisions+1 > self.planner.max_collision_samples:
-            return 'contact_exit_collision_sample_budget'
-        try:
-            for sample in range(subdivisions+1):
-                q = pin.integrate(self.robot.model, start, delta*(sample/subdivisions))
-                branch.validate(self.plan.geometry.distances(q, obstacles))
+                  self.measured_guard._reference_branch(self.plan.geometry._sample(start, obstacles)))
+
+        def collision(q: Any, current: tuple[Any, ...], bounds: dict[int, Any]) -> str | None:
+            # This computes the complete current scene/self inventory at every
+            # original segment sample. Only the duplicate generic geometry pass
+            # is replaced; the planner retains its limits, holds and raw FK.
+            branch.validate(self.plan.geometry._sample(q, current))
             return None
-        finally:
-            self.robot.update(start)
+
+        return self.planner._validate_segment(
+            start, end, obstacles, held, measured_start=measured_start, _collision_check=collision,
+        )
 
     def propose(self, state: Any) -> Any | None:
         """None means measured completion; a q is an unacknowledged future reference."""
@@ -52,7 +45,7 @@ class ContactExitPlayback:
         if self._pending is not None:
             raise RuntimeError('contact exit reference still awaits physical acknowledgement')
         actual = self.robot.validate_configuration(state.q).copy()
-        distances = self.plan.geometry.distances(actual, state.obstacles)
+        distances = self.plan.geometry._sample(actual, state.obstacles)
         if not self._measured_started:
             # Planning checked a frozen world before any control submission.
             # Start measured history at the fresh execution capture, retaining

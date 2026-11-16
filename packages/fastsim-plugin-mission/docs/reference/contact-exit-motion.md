@@ -84,6 +84,19 @@ Only active contacts keep best-separation history. This avoids copying ordinary
 scene history into each proposed branch without changing any clearance,
 penetration, retirement or capture-freshness rule.
 
+Internal playback stores each complete distance sample as immutable numeric data
+over the prepared identities. Current bounds, exact declared-contact gaps and
+all enabled ordinary pairs are checked again for every sample. Segment validation
+uses this complete contact inventory in the planner's existing collision callback,
+retaining its original intermediate samples, joint limits and held-axis checks.
+This removes a duplicate geometry pass; it does not reuse a previous clearance
+result or extend an observation's validity window.
+
+Uncommanded held axes use their current captured positions for the acknowledged
+reference segment's geometry, while keeping their existing physical drive
+targets. A new capture refreshes those geometric holds; neither segment may
+move a held axis away from that capture.
+
 Success requires a later measured capture at the target and all declared
 contacts clear. Finishing the reference path alone is insufficient. The next
 ordinary cuRobo Motion must capture and plan independently; successful QP exit

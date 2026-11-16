@@ -58,7 +58,7 @@ def build_contact_exit_plan(
 
     def check(q: Any) -> str | None:
         try:
-            guard.validate(geometry.distances(q))
+            guard.validate(geometry._sample(q))
         except ValueError as error:
             return 'contact_exit:'+str(error)
         return None
@@ -85,7 +85,7 @@ def build_contact_exit_plan(
             if failed:
                 raise ValueError('contact exit timed trajectory rejected: '+failed)
             for i in range(1, subdivisions+1):
-                timed_guard.validate(geometry.distances(pin.integrate(robot.model, previous, delta*(i/subdivisions))))
+                timed_guard.validate(geometry._sample(pin.integrate(robot.model, previous, delta*(i/subdivisions))))
             previous = q
         if not timed_guard.all_contacts_clear:
             raise ValueError('contact exit timed endpoint did not clear every declared contact')
