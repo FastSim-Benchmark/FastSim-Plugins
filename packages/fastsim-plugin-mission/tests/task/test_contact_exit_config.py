@@ -21,6 +21,25 @@ def document():
             "trans": []}}
 
 
+@pytest.mark.parametrize('count', [0, 1, 2, 3])
+def test_explicit_bounded_measured_replans_roundtrip(count):
+    raw = document()
+    raw['contact_exit']['max_measured_replans'] = count
+    motion = decode_motion(raw, '$')
+    assert motion.contact_exit.max_measured_replans == count
+    encoded = encode_motion(motion)
+    assert ('max_measured_replans' in encoded['contact_exit']) == bool(count)
+    assert decode_motion(encoded, '$') == motion
+
+
+@pytest.mark.parametrize('count', [-1, 4, True, False, 1., None, '1'])
+def test_measured_replans_requires_bounded_integer(count):
+    raw = document()
+    raw['contact_exit']['max_measured_replans'] = count
+    with pytest.raises(ConfigurationError, match='max_measured_replans'):
+        decode_motion(raw, '$')
+
+
 def test_contact_identity_roundtrip_and_no_implicit_boundary_override():
     raw = document()
     motion = decode_motion(raw, "$")

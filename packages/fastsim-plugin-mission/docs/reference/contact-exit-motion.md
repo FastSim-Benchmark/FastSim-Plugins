@@ -78,6 +78,31 @@ Applied references are tracked; only a rejection proven to have applied zero
 frames permits a bounded recapture and retry. Partial or unknown application,
 cancellation and changes to acknowledged references terminate this Motion.
 
+Optional `max_measured_replans` is an integer from `0` to `3`, default `0`
+(omitted when encoding the default). Nonzero values permit at most that many
+complete replans to the same frozen target when a fresh measurement passes the
+original contact guard but its unsent future segment would regress separation.
+All previous control must have complete acknowledgements. Other collision or
+limit failures, measured regression, partial/unknown application and cancellation
+never trigger replanning. The original timeout, command budget, stale retry
+protocol and command identities remain in force. Every replacement is planned
+and timed in full, using forks of the original best-gap and retired-contact
+history; it never executes a failed prefix or resets measured history.
+
+Replacement admission also retains observed joint positions/timestamps and
+acknowledged reference increments. Four distinct measured timestamps and at
+least two acknowledged increments are required to check sampled velocity,
+acceleration and jerk at the boundary. These finite-difference checks use the
+original limits and check both measured and acknowledged entry into the first
+three new timed samples. A new fresh capture and both geometric entry checks
+are still required before submission. Insufficient derivative evidence or an
+entry discontinuity rejects the replacement; a newly timed resting start is
+not evidence that the previous robot/reference was resting. In particular, a
+regression after only one acknowledged increment can still fail closed.
+These sampled entry checks supplement kinematic timing; they do not certify
+continuous physical derivatives or contact forces. Default `0` retains the
+original frozen-path behavior.
+
 Prepared collision identities and pair indices are reused during playback;
 each sample still recomputes its world bounds and every enabled pair distance.
 Only active contacts keep best-separation history. This avoids copying ordinary

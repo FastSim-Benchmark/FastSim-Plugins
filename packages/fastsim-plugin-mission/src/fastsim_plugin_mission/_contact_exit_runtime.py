@@ -27,8 +27,9 @@ from fastsim.runtime import EntityId
 from ._contact_exit_capture import ContactExitCapture
 from ._contract import PLUGIN_ID, PLUGIN_VERSION
 from ._wholebody_fastsim import model_transform
+from .task.motions.contact_exit_entry import ContactExitEntryHistory
 from .task.motions.contact_exit_plan import build_contact_exit_plan
-from .task.motions.contact_exit_playback import ContactExitPlayback
+from .task.motions.contact_exit_playback import ContactExitPlayback, MeasuredReplanRequired
 from .task.unisolver import Err as SolverErr
 from .task.unisolver import FrameId, RobotRootState
 from .task.unisolver import Pose as SolverPose
@@ -84,6 +85,11 @@ async def run_contact_exit(host: Any, *, target: Any, motion: Any, ordinal: int,
     identity = None
     previous_references = None
     stale_retries = 0
+    measured_replans = 0
+    max_measured_replans = motion.contact_exit.max_measured_replans
+    entry_history = None
+    replan_entry_pending = False
+    began = asyncio.get_running_loop().time()
     budget = max(1, math.ceil(host._motion_timeout_s/config.dt))
     try:
         async with asyncio.timeout(host._motion_timeout_s):
@@ -106,6 +112,8 @@ async def run_contact_exit(host: Any, *, target: Any, motion: Any, ordinal: int,
                         raise PluginContractError("contact exit control identity changed")
                     host._validate_tree_holds(view, target.entity_id, declaration.motion.lock_joints)
                     state = await host._run_retained_thread(f"contact-exit-state:{ordinal}:{step}", capture.state, view)
+                    if entry_history is not None:
+                        entry_history.observe(state.q, state.sim_time_s)
                     references = host._control_references.positions(
                         view.run_id, view.generation, session.session_id, target.entity_id,
                     )
@@ -144,7 +152,11 @@ async def run_contact_exit(host: Any, *, target: Any, motion: Any, ordinal: int,
                             state.obstacles, state.contact_obstacle_names, motion.contact_exit.robot_frames,
                             held, limits,
                         )
-                        playback = ContactExitPlayback(plan, config, held)
+                        playback = ContactExitPlayback(plan, config, held,
+                                                       allow_measured_replan=max_measured_replans > 0)
+                        if max_measured_replans:
+                            entry_history = ContactExitEntryHistory(capture.robot, config.dt, limits, held)
+                            entry_history.observe(state.q, state.sim_time_s)
                         host._publish('mission.contact_exit.planned', {
                             'ordinal': ordinal, 'motion': motion.name, 'capture_id': view.capture_id,
                             'collision_samples': plan.rollout.collision_samples,
@@ -154,9 +166,44 @@ async def run_contact_exit(host: Any, *, target: Any, motion: Any, ordinal: int,
                         # sent with this old lease; next loop acquires fresh C1.
                         previous_references = {n: references[n] for n in target.joint_ids if n in references}
                         continue
-                    command = await host._run_retained_thread(
-                        f"contact-exit-propose:{ordinal}:{step}", playback.propose, state,
-                    )
+                    try:
+                        command = await host._run_retained_thread(
+                            f"contact-exit-propose:{ordinal}:{step}", playback.propose, state,
+                        )
+                    except MeasuredReplanRequired:
+                        if measured_replans >= max_measured_replans:
+                            raise
+                        if entry_history is None or held is None:
+                            raise PluginContractError('contact exit replan omitted its entry history') from None
+                        measured_replans += 1
+                        remaining = host._motion_timeout_s-(asyncio.get_running_loop().time()-began)
+                        if remaining <= 0.:
+                            raise PluginContractError('contact exit replan exhausted its time budget') from None
+                        # propose restored its unsent transaction. The persistent
+                        # measured guard already accepted this exact capture;
+                        # all previous submitted chunks have complete ACKs.
+                        measured_positions = capture.robot.positions(state.q)
+                        replan_held = {name: measured_positions[name] for name in held}
+                        replacement = await host._run_retained_thread(
+                            f"contact-exit-replan:{ordinal}:{step}",
+                            partial(build_contact_exit_plan, max_duration_s=remaining,
+                                    contact_bindings=state.contact_bindings,
+                                    measured_guard=playback.measured_guard),
+                            capture.robot, numerical, config, state.q, motion.ee,
+                            state.root.inverse()*world_goal, state.obstacles, state.contact_obstacle_names,
+                            motion.contact_exit.robot_frames, replan_held, limits,
+                        )
+                        entry_history.validate(replacement.timed)
+                        playback.replace_measured_plan(replacement)
+                        replan_entry_pending = True
+                        host._publish('mission.contact_exit.replanned', {
+                            'ordinal': ordinal, 'motion': motion.name, 'capture_id': view.capture_id,
+                            'measured_replans': measured_replans, 'full_path_planned': True,
+                        })
+                        # Replanning never authorizes a command with this old
+                        # lease. Next iteration recaptures, checks identity,
+                        # history and reference continuity, and seals anew.
+                        continue
                     physical_state = capture.physical_positions(state.positions)
                     if command is None:
                         return _CapturedMotionOutcome(
@@ -176,7 +223,13 @@ async def run_contact_exit(host: Any, *, target: Any, motion: Any, ordinal: int,
                     reference_q = capture.robot.configuration(capture.solver_positions(
                         {**physical_state, **reference_values},
                     ))
+                    if replan_entry_pending:
+                        if entry_history is None:
+                            raise PluginContractError('contact exit replan lost its entry history')
+                        entry_history.validate(playback.plan.timed)
                     measured_positions = capture.robot.positions(state.q)
+                    if held is None:
+                        raise PluginContractError('contact exit omitted its admitted held joints')
                     reference_holds = {name: measured_positions[name] for name in held}
                     rejected = await host._run_retained_thread(
                         f"contact-exit-reference:{ordinal}:{step}", playback._segment,
@@ -225,6 +278,9 @@ async def run_contact_exit(host: Any, *, target: Any, motion: Any, ordinal: int,
                         previous_references = {n: references[n] for n in target.joint_ids if n in references}
                         continue
                     await host._run_retained_thread(f"contact-exit-ack:{ordinal}:{step}", playback.acknowledge)
+                    if entry_history is not None:
+                        entry_history.acknowledge(reference_q, command)
+                    replan_entry_pending = False
                     previous_references = {n: positions[n] for n in target.joint_ids}
                     stale_retries = 0
                     host._publish('mission.contact_exit.progress', {

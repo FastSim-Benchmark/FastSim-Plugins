@@ -12,6 +12,8 @@
 普通位姿 Motion 可选择[显式 QP 接触退离](docs/reference/contact-exit-motion.zh-CN.md)。
 可选 `additional_contacts` 在同一对象上逐项声明几何与机器人连杆配对，保留固定 2mm
 穿入上限及其他全部碰撞检查。
+可选 `max_measured_replans` 默认 `0`、最多 `3` 次，允许保留接触历史并检查入口导数的
+完整实测重规划；入口证据不足仍拒绝执行，详见上述接触退离契约。
 
 ## 从 OSS 生产场景运行模型评测
 

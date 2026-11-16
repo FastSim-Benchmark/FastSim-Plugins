@@ -27,6 +27,9 @@ Single-hand incremental push motions can opt into a measured retreat with
 Ordinary pose motions can opt into an [explicit QP contact exit](docs/reference/contact-exit-motion.md).
 Optional `additional_contacts` declares separate geometry/frame pairs on the same
 object while retaining the fixed 2 mm penetration ceiling and all other collision checks.
+Optional `max_measured_replans` (default `0`, maximum `3`) permits complete measured-state
+replanning with persistent contact history and checked entry derivatives; insufficient
+entry evidence still rejects execution. See the same contact-exit contract.
 
 ## Evaluate production scenes from OSS
 

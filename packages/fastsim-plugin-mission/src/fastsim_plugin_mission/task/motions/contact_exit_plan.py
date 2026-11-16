@@ -9,6 +9,7 @@ from typing import Any
 from .bounded_frame_plan import BoundedFramePlanner, FramePlanResult
 from .contact_exit_config import MAX_EXIT_DISTANCE_M
 from .contact_exit_geometry import ContactExitGeometry
+from .contact_exit_guard import UnilateralContactGuard
 from .timed_joint_path import TimedJointPath
 
 
@@ -27,6 +28,7 @@ def build_contact_exit_plan(
     held_positions: Mapping[str, float], limits: Mapping[str, Mapping[str, float]], *,
     max_duration_s: float = 300.,
     contact_bindings: tuple[tuple[str, tuple[str, ...]], ...] | None = None,
+    measured_guard: UnilateralContactGuard | None = None,
 ) -> ContactExitPlan:
     """Frozen-world sampled validation is necessary; fresh measured checks remain required.
 
@@ -50,7 +52,16 @@ def build_contact_exit_plan(
         raise ValueError('contact exit requires a nonzero translation of at most 100 mm with preserved orientation')
     geometry = ContactExitGeometry(robot, obstacles, contact_obstacle_names, contact_frames, config,
                                    contact_bindings=contact_bindings)
-    guard = geometry.start_guard(start)
+    def start_guard() -> UnilateralContactGuard:
+        if measured_guard is None:
+            return geometry.start_guard(start)
+        guard = measured_guard.fork()
+        sample = geometry._sample(start)
+        guard._rebind_equivalent_inventory(sample)
+        guard.validate(sample)
+        return guard
+
+    guard = start_guard()
     planner = BoundedFramePlanner(robot, numerical, config)
     segments = max(1, math.ceil(distance/.002))
     goals = tuple({ee: pin.SE3(target.rotation.copy(), source.translation+displacement*(i/segments))}
@@ -72,7 +83,7 @@ def build_contact_exit_plan(
         timed = TimedJointPath(robot, rollout, limits, config, max_duration_s=max_duration_s)
         # Resting at retained corners changes time, never joint-path geometry.
         # Check the actual playback samples too, with fresh ordered history.
-        timed_guard = geometry.start_guard(start)
+        timed_guard = start_guard()
         previous = start
         sample_count = 0
         for q in timed.configurations:

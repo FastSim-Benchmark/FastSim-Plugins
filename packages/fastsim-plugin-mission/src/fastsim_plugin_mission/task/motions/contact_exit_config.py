@@ -45,11 +45,14 @@ class ContactExit:
     geometry: str
     robot_frames: tuple[str, ...]
     additional_contacts: tuple[ContactExitContact, ...] = field(default=(), kw_only=True)
+    max_measured_replans: int = field(default=0, kw_only=True)
 
     def __post_init__(self) -> None:
         if not isinstance(self.object, str) or not self.object or self.object != self.object.strip():
             raise ValueError("contact_exit.object must name one exact scene reference")
         ContactExitContact(self.geometry, self.robot_frames)
+        if type(self.max_measured_replans) is not int or not 0 <= self.max_measured_replans <= 3:
+            raise ValueError("contact_exit.max_measured_replans must be an integer from 0 to 3")
         if (not isinstance(self.additional_contacts, tuple)
                 or any(not isinstance(item, ContactExitContact) for item in self.additional_contacts)):
             raise ValueError("contact_exit.additional_contacts must contain exact geometry/frame selections")
@@ -65,8 +68,11 @@ class ContactExit:
 def decode_contact_exit(value: object, path: str) -> ContactExit:
     mapping = as_mapping(value, path)
     keys = {"object", "geometry", "robot_frames"}
-    reject_unknown_fields(mapping, keys | {"additional_contacts"}, path)
+    reject_unknown_fields(mapping, keys | {"additional_contacts", "max_measured_replans"}, path)
     require_fields(mapping, keys, path)
+    replans = mapping.get("max_measured_replans", 0)
+    if type(replans) is not int or not 0 <= replans <= 3:
+        raise ValueError("contact_exit.max_measured_replans must be an integer from 0 to 3")
     additional = []
     values = as_sequence(mapping.get("additional_contacts", []), child_path(path, "additional_contacts"))
     for index, raw in enumerate(values):
@@ -86,6 +92,7 @@ def decode_contact_exit(value: object, path: str) -> ContactExit:
         robot_frames=tuple(as_non_empty_string(frame, child_path(path, "robot_frames"))
                            for frame in as_sequence(mapping["robot_frames"], child_path(path, "robot_frames"))),
         additional_contacts=tuple(additional),
+        max_measured_replans=replans,
     )
 
 
@@ -98,4 +105,6 @@ def encode_contact_exit(value: ContactExit) -> dict[str, object]:
             {"geometry": item.geometry, "robot_frames": list(item.robot_frames)}
             for item in value.additional_contacts
         ]
+    if value.max_measured_replans:
+        result["max_measured_replans"] = value.max_measured_replans
     return result

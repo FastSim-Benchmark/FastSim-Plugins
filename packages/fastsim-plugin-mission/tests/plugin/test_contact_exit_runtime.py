@@ -61,7 +61,7 @@ class Harness:
         self.target = NS(descriptor='target', entity_id='robot', joint_ids=tuple(robot.independent),
                          position_units=('m','m'), group='arm', controller_id='joint.passthrough@1',
                          command_space_id='joint.position@1')
-        self.motion = NS(contact_exit=NS(object='microwave',robot_frames=('tool_a',)),
+        self.motion = NS(contact_exit=NS(object='microwave',robot_frames=('tool_a',), max_measured_replans=0),
                          solver_profile='qp',name='exit',ee='tool_a')
         import pinocchio as pin
         self.capture = NS(robot=robot, physical_positions=dict, solver_positions=dict)

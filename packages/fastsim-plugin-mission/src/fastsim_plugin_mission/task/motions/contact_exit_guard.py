@@ -14,6 +14,10 @@ from .contact_exit_config import MAX_CONTACT_PENETRATION_M
 CollisionPair: TypeAlias = tuple[str, str]
 
 
+class ContactSeparationRegression(ValueError):
+    """A declared active contact regressed; other guard failures are distinct."""
+
+
 def _distances(values: Mapping[CollisionPair, float]) -> dict[CollisionPair, float]:
     if not isinstance(values, Mapping) or not values:
         raise ValueError("contact exit requires a nonempty complete collision inventory")
@@ -94,6 +98,21 @@ class UnilateralContactGuard:
         result._separated = self._separated
         return result
 
+    def _rebind_equivalent_inventory(self, distances: Mapping[CollisionPair, float]) -> None:
+        """Adopt equal immutable topology, never distances or separation history.
+
+        A replacement geometry owns a new dense array inventory. Check exact
+        pair order once before using its numeric fast path; otherwise every
+        sample would expand the entire scene into a Python dictionary.
+        """
+        from ._contact_exit_distances import _DistanceSample
+
+        if type(distances) is _DistanceSample and self._dense_inventory is not None:
+            if distances.inventory.pairs != self._dense_inventory.pairs:
+                raise ValueError('contact exit collision inventory changed or omitted a pair')
+            self._dense_inventory = distances.inventory
+            self._inventory = distances.keys()
+
     def _reference_branch(self, initial_distances: Mapping[CollisionPair, float]) -> "UnilateralContactGuard":
         """Check reference progress from its own C0, retaining measured retirements.
 
@@ -142,7 +161,7 @@ class UnilateralContactGuard:
                 if gap < -MAX_CONTACT_PENETRATION_M:
                     raise ValueError(f"contact exit penetration exceeds 2 mm: {pair!r}")
                 if gap + 1e-6 < self._last[pair]:
-                    raise ValueError(f"contact exit deepened a contact: {pair!r}")
+                    raise ContactSeparationRegression(f"contact exit deepened a contact: {pair!r}")
                 if gap >= self.minimum_clearance_m:
                     separated.add(pair)
             elif gap < self.minimum_clearance_m:
