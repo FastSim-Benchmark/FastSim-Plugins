@@ -24,7 +24,7 @@ from .artifacts import plain, read_json, sha256, write_json
 from .atomic_finalize import finalize
 from .failure_classification import controller_failure
 from .observer_instance import OBSERVER_INSTANCE, OBSERVER_INSTANCES
-from .time_budget import MAX_SIM_DURATION_S, evaluation_deadline_s
+from .time_budget import simulation_duration_cap_s, evaluation_deadline_s
 
 
 def prepare_episode_run(episode):
@@ -194,7 +194,7 @@ def normalize_terminal(episode, raw, identity, lifecycle, *, return_code, interr
         run_id=None,
         sim_duration_s=0.0,
         evaluation_mode=episode.get("evaluation_mode", "model_inference"),
-        max_sim_duration_s=MAX_SIM_DURATION_S,
+        max_sim_duration_s=simulation_duration_cap_s(spec),
         evaluation_deadline_s=evaluation_deadline_s(spec),
         cli_return_code=return_code,
         cli_result=raw,
@@ -268,7 +268,7 @@ def normalize_terminal(episode, raw, identity, lifecycle, *, return_code, interr
     summary = request.get("summary", {})
     completion_id = request.get("request_id")
     deadline_status = (
-        "simulation_time_limit" if evaluation_deadline_s(spec) == MAX_SIM_DURATION_S else "simulation_budget_exhausted"
+        "simulation_time_limit" if evaluation_deadline_s(spec) == simulation_duration_cap_s(spec) else "simulation_budget_exhausted"
     )
     known_completion = (
         completion_id == "mission-evaluation:tasks-completed"

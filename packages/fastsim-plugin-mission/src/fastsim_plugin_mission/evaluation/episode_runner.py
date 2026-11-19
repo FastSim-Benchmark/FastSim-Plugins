@@ -16,7 +16,7 @@ from .artifacts import plain, read_json, write_json
 from .atomic_finalize import finalize
 from .initial_state import initialize_backend
 from .observer_instance import OBSERVER_INSTANCE, OBSERVER_INSTANCES
-from .time_budget import MAX_SIM_DURATION_S, evaluation_deadline_s, simulation_terminal_status
+from .time_budget import simulation_duration_cap_s, evaluation_deadline_s, simulation_terminal_status
 
 
 def compile_runtime_configuration(run_yaml, project, output):
@@ -76,7 +76,7 @@ async def run(episode_path):
         sim_duration_s=0.0,
         run_id=None,
         evaluation_mode=episode.get("evaluation_mode", "model_inference"),
-        max_sim_duration_s=MAX_SIM_DURATION_S,
+        max_sim_duration_s=simulation_duration_cap_s(spec),
         evaluation_deadline_s=evaluation_deadline_s(spec),
     )
     app = None

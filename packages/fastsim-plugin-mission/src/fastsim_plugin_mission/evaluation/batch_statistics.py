@@ -3,7 +3,7 @@
 import math
 
 from .completion_policy import ANY_FLIP_SUCCESS, FRUIT_CURRENT_SUCCESS
-from .time_budget import MAX_SIM_DURATION_S
+from .time_budget import MAX_SIM_DURATION_S, simulation_duration_cap_s
 
 
 def aggregate(samples, specs, records):
@@ -128,7 +128,7 @@ def aggregate(samples, specs, records):
                 if {ANY_FLIP_SUCCESS, FRUIT_CURRENT_SUCCESS}.intersection(success_policies.values())
                 else "all declared atoms pass within simulation deadline and no controller failure"
             ),
-            max_sim_duration_s=MAX_SIM_DURATION_S,
+            max_sim_duration_s=max(map(simulation_duration_cap_s, specs.values()), default=MAX_SIM_DURATION_S),
             live_denominator="valid completed results; each atom reports its own denominator",
             unknown="preserved; never fabricated as zero",
         ),

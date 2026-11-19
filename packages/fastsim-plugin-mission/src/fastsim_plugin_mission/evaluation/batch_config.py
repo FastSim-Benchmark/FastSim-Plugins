@@ -135,6 +135,12 @@ def admit(episode, cfg):
     if episode.get("fsr"):
         artifact("fsr", episode["fsr"])
     source_document = load_document(source)
+    profile = episode.get('single_room_profile')
+    if profile is not None:
+        if episode.get('evaluation_yaml') or episode.get('atomic_namespace'):
+            raise ValueError('A single-room profile supplies its own evaluation bindings and atom IDs')
+        from .single_room import configure_source
+        configure_source(source_document, profile)
     source_resource_base = episode.get("source_resource_base", cfg.get("source_resource_base"))
     if source_resource_base is not None:
         if not isinstance(source_resource_base, str) or not source_resource_base.strip():
@@ -237,6 +243,9 @@ def admit(episode, cfg):
         coffee_regions.append(dict(atomic_id=atom.get("id"), object_entity_id=cup,
                                    geometry_sha256=atom["cup_region"]["geometry_sha256"],
                                    source="core_bound_source_collision_geometry"))
+    if profile == '2d':
+        from .single_room import bind_microwave
+        bind_microwave(source_document, robots, read_goal)
     spec = compile_spec(
         source_document,
         sample_id=episode["id"],
@@ -248,6 +257,13 @@ def admit(episode, cfg):
         source_uri=refs["source_yaml"]["uri"],
         geometry_inputs=geometry_inputs,
     )
+    if profile is not None:
+        from .single_room import finish_spec
+        regions = None
+        if profile == '2b':
+            from .single_room_geometry import compile_2b_regions
+            regions = compile_2b_regions(source_document, spec['atoms'], source=source, project=project)
+        spec = finish_spec(spec, profile, container_regions=regions)
     namespace = episode.get("atomic_namespace")
     if namespace:
         if not isinstance(namespace, str) or not namespace.strip():
@@ -258,7 +274,7 @@ def admit(episode, cfg):
             atom["label"] = namespace + " · " + atom["label"]
         for node in spec.get("source_action_audit", {}).get("nodes", []):
             node["atomic_ids"] = [namespace + ":" + key for key in node["atomic_ids"]]
-    spec["provenance"] = dict(
+    spec["provenance"].update(
         artifacts=refs, configuration=cfg["config_path"], configuration_sha256=cfg["config_sha256"]
     )
     if joint_target_bindings is not None:

@@ -1,14 +1,25 @@
-"""One episode may use at most five minutes of simulation time."""
+"""Default and versioned episode simulation-time budgets."""
 
 MAX_SIM_DURATION_S = 300.0
 
 
+def simulation_duration_cap_s(specification):
+    profile = specification.get('single_room_profile')
+    if profile is not None:
+        from .single_room import ATOM_IDS, LONG_BUDGETS_S, PROFILE_VERSION
+        if (not isinstance(profile, dict) or profile.get('version') != PROFILE_VERSION or profile.get('task') not in ATOM_IDS
+                or tuple(atom['id'] for atom in specification.get('atoms', ())) != ATOM_IDS[profile['task']]):
+            raise ValueError('Invalid single-room scoring profile')
+        return LONG_BUDGETS_S.get(profile['task'], MAX_SIM_DURATION_S)
+    return MAX_SIM_DURATION_S
+
+
 def evaluation_deadline_s(specification):
-    return min(float(specification["expected_duration_s"]), MAX_SIM_DURATION_S)
+    return min(float(specification["expected_duration_s"]), simulation_duration_cap_s(specification))
 
 
 def simulation_terminal_status(specification, sim_time_s):
     deadline = evaluation_deadline_s(specification)
     if sim_time_s + 1e-9 < deadline:
         return None
-    return "simulation_time_limit" if deadline == MAX_SIM_DURATION_S else "simulation_budget_exhausted"
+    return "simulation_time_limit" if deadline == simulation_duration_cap_s(specification) else "simulation_budget_exhausted"

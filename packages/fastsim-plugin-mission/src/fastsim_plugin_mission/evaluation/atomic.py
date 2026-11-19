@@ -10,7 +10,7 @@ from fastsim_plugin_mission.evaluation.stages import StageTracker
 
 from .completion_policy import any_flip_success, current_fruit_scoring, physical_completion
 from .placement_policy import SETTLED_POSITION_POLICY, compile_bindings, distance_only, requires_surface
-from .time_budget import MAX_SIM_DURATION_S, evaluation_deadline_s
+from .time_budget import simulation_duration_cap_s, evaluation_deadline_s
 
 
 # Measured fingers can rebound briefly while settling against an object.
@@ -972,7 +972,7 @@ class AtomicEvaluator:
         time_limit_exceeded = bool(
             final
             and usable
-            and result.get("sim_duration_s", 0) + 1e-9 >= MAX_SIM_DURATION_S
+            and result.get("sim_duration_s", 0) + 1e-9 >= simulation_duration_cap_s(self.spec)
             and not completed_within_deadline
         )
         actions = {key: self._action(state, final, usable) for key, state in self.states.items()}
@@ -1079,7 +1079,7 @@ class AtomicEvaluator:
             completed_before_controller_failure=bool(completed_before_controller_failure and valid),
             controller_failure_detail=result.get("controller_failure") if final else None,
             time_limit_exceeded=time_limit_exceeded,
-            max_sim_duration_s=MAX_SIM_DURATION_S,
+            max_sim_duration_s=simulation_duration_cap_s(self.spec),
             evaluation_deadline_s=evaluation_deadline_s(self.spec),
             terminal_failure_settled=bool((controller_failed or time_limit_exceeded or operator_failed)
                                         and valid and not completed_before_controller_failure),

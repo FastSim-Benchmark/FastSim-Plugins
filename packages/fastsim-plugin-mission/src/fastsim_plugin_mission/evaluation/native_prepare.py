@@ -7,9 +7,12 @@ from .atomic_spec import compile_spec
 
 
 def prepare_specification(source, project, output, *, sample_id, source_uri, duration_s,
-                          asset_library=None, source_resource_base=None):
+                          asset_library=None, source_resource_base=None, single_room_profile=None):
     source,output=Path(source),Path(output)
     raw=yaml.safe_load(source.read_text())
+    if single_room_profile is not None:
+        from .single_room import configure_source
+        configure_source(raw, single_room_profile)
     # Match the batch entry: coffee requires collision-derived cup evidence,
     # not a hand-authored radius or an inference-time geometry substitute.
     from .source_actions import semantic_settings
@@ -42,8 +45,18 @@ def prepare_specification(source, project, output, *, sample_id, source_uri, dur
         from .fruit_geometry import compile_geometry_inputs
         geometry = compile_geometry_inputs(raw, project=project, source_path=source,
             asset_library=Path(asset_library) if asset_library else None)
+    if single_room_profile == '2d':
+        from .single_room import bind_microwave
+        bind_microwave(raw, robots, read_goal)
     specification=compile_spec(raw,sample_id=sample_id,duration_s=duration_s,
         robot_manifests=robots,read_goal=read_goal,source_uri=source_uri,geometry_inputs=geometry)
+    if single_room_profile is not None:
+        from .single_room import finish_spec
+        regions = None
+        if single_room_profile == '2b':
+            from .single_room_geometry import compile_2b_regions
+            regions = compile_2b_regions(raw, specification['atoms'], source=source, project=project)
+        specification = finish_spec(specification, single_room_profile, container_regions=regions)
     if coffee_regions:
         specification.setdefault('provenance',{})['compiled_coffee_regions']=coffee_regions
     output.parent.mkdir(parents=True,exist_ok=True)
