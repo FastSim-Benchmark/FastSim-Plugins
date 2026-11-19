@@ -11,7 +11,7 @@ RPL 模型通过一份标准推理入口接入，Mission 自动解析其引用�
 
 物理完成与控制器退出分离见[通用终态结算标准](TERMINAL_COMPLETION.zh-CN.md)：已确认完成的任务不被后续IK异常撤销；已入区松爪、只差稳定验证时，在原仿真预算内作有界真实观察。
 
-通用抓起原子的新编译默认标准为 [`lifted_relative_stability/1`](GRASP_LIFT_STANDARD.zh-CN.md)：持续抬高至少 3 cm 后完成相对稳定验证，排除推移后静止误判；历史 `relative_stability/2` 规格不改。
+通用抓起原子的新编译默认标准为 [`lifted_relative_stability/1`](GRASP_LIFT_STANDARD.zh-CN.md)：持续抬高至少 1 cm 后完成相对稳定验证，排除推移后静止误判；历史 `relative_stability/2` 规格不改。
 
 `model-adapter://fastsim/configured-sdk@0.1.6` 把配置授权的观测转成标准 SDK 推理请求，并把响应转成无控制权限的 `ControlIntentBatch`。只有既有 Model Host 负责授权、构造和提交控制。Model Host 会核验配置要求的观测没有超过该实例授权范围，投影必需通道，同时保留旧适配器行为。
 

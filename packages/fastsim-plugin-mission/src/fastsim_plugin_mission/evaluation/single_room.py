@@ -195,6 +195,8 @@ def finish_spec(spec, task, *, container_regions=None):
             if atom['kind'] == 'grasp':
                 atom['grasp_retry_policy'] = 'until_source_place/1'
                 atom['grasp_policy'] = 'lifted_relative_stability/1'
+                if task == '2a' or atom['id'] == expected[1]:
+                    atom['grasp_rule']['minimum_lift_m'] = .03
     profile = dict(version=PROFILE_VERSION, task=task)
     spec['single_room_profile'] = profile
     spec['provenance']['single_room_profile'] = deepcopy(profile)

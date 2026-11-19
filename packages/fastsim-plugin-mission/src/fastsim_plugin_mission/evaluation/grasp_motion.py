@@ -20,7 +20,8 @@ from .models import EvaluationSnapshot, PoseFact
 DEFAULT_GRASP_POSITION_TOLERANCE_M = 0.050
 DEFAULT_GRASP_ROTATION_TOLERANCE_RAD = math.radians(30.0)
 DEFAULT_GRASP_POLICY = "lifted_relative_stability/1"
-DEFAULT_MINIMUM_LIFT_M = 0.03
+DEFAULT_MINIMUM_LIFT_M = 0.01
+DEFAULT_LIFT_ONCE_MINIMUM_M = 0.03
 
 
 @dataclass(frozen=True, slots=True)

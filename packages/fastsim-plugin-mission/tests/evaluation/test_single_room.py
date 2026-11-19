@@ -33,7 +33,7 @@ def test_microwave_open_uses_directed_strict_boundary(angle_deg, passes):
                                                       ('2e', 100, 540)])
 def test_deadline_uses_profile_without_changing_default(task, duration, cap):
     kinds = ('grasp', 'navigation', 'place', 'coffee', 'grasp', 'navigation', 'place')
-    spec = dict(atoms=[dict(id=key, kind=kind, robot_entity_id='robot') for key, kind in zip(ATOM_IDS[task], kinds)],
+    spec = dict(atoms=[dict(id=key, kind=kind, robot_entity_id='robot', grasp_rule={'minimum_lift_m': .01}) for key, kind in zip(ATOM_IDS[task], kinds)],
                 expected_duration_s=duration, provenance={})
     assert evaluation_deadline_s(spec) == min(duration, 300)
     spec = finish_spec(spec, task)

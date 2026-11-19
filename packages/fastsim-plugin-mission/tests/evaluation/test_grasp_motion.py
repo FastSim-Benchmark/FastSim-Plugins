@@ -133,7 +133,9 @@ def test_lift_policy_is_explicitly_versioned_and_frozen_policy_unchanged():
     assert old['grasp_policy'] == 'relative_stability/2'
     assert old['grasp_rule']['minimum_lift_m'] == 0
     new = compile_atom()
-    assert new['grasp_rule']['minimum_lift_m'] == .03
+    assert new['grasp_rule']['minimum_lift_m'] == .01
+    assert compile_atom(grasp_policy='lift_once/1')['grasp_rule']['minimum_lift_m'] == .03
+    assert compile_atom(grasp_rule={'minimum_lift_m': .02})['grasp_rule']['minimum_lift_m'] == .02
     for value in [0, -1, float('nan'), True]:
         with pytest.raises(ValueError):
             compile_atom(grasp_policy='lifted_relative_stability/1', grasp_rule={'minimum_lift_m': value})

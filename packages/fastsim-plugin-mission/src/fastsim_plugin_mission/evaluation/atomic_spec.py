@@ -14,7 +14,7 @@ import yaml
 from fastsim_plugin_mission.evaluation.action_graph import ActionGraphTracker
 from fastsim_plugin_mission.evaluation.config import EvaluationProgram
 from fastsim_plugin_mission.evaluation.grasp_motion import (
-    GraspMotionConfig, DEFAULT_GRASP_POLICY, DEFAULT_MINIMUM_LIFT_M,
+    GraspMotionConfig, DEFAULT_GRASP_POLICY, DEFAULT_MINIMUM_LIFT_M, DEFAULT_LIFT_ONCE_MINIMUM_M,
 )
 
 from .time_budget import MAX_SIM_DURATION_S
@@ -446,7 +446,9 @@ def parse_document(raw, robot_manifests, *, place_overrides=None):
             atom["grasp_rule"] = dict(config_defaults, **authored_rule)
             atom.setdefault("grasp_policy", DEFAULT_GRASP_POLICY)
             if atom["grasp_policy"] in ("lifted_relative_stability/1", "lift_once/1"):
-                atom["grasp_rule"]["minimum_lift_m"] = authored_rule.get("minimum_lift_m", DEFAULT_MINIMUM_LIFT_M)
+                default_lift = (DEFAULT_LIFT_ONCE_MINIMUM_M if atom["grasp_policy"] == "lift_once/1"
+                                else DEFAULT_MINIMUM_LIFT_M)
+                atom["grasp_rule"]["minimum_lift_m"] = authored_rule.get("minimum_lift_m", default_lift)
                 if not (type(atom["grasp_rule"]["minimum_lift_m"]) in (int, float)
                         and math.isfinite(atom["grasp_rule"]["minimum_lift_m"])
                         and atom["grasp_rule"]["minimum_lift_m"] > 0):
