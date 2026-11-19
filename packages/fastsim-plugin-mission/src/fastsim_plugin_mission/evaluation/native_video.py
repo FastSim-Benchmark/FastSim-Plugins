@@ -11,7 +11,7 @@ def export_case(directory, case):
  dest=F/'exports'/case;dest.mkdir(parents=True,exist_ok=True)
  inputs=[root/(x+'.mp4') for x in ['head','left-hand','right-hand']]
  for p in inputs:
-  subprocess.run(['ffprobe','-v','error','-show_entries','format=duration','-of','json',str(p)],check=True,stdout=subprocess.DEVNULL)
+  subprocess.run(['ffmpeg','-v','error','-i',str(p),'-map','0:v:0','-frames:v','1','-f','null','-'],check=True)
  args=['ffmpeg','-hide_banner','-loglevel','warning','-nostdin','-y']
  for p in inputs:args+=['-i',str(p)]
  args+=['-filter_complex','[0:v]scale=640:400:force_original_aspect_ratio=decrease,pad=640:400:(ow-iw)/2:(oh-ih)/2,setsar=1[a];[1:v]scale=640:400:force_original_aspect_ratio=decrease,pad=640:400:(ow-iw)/2:(oh-ih)/2,setsar=1[b];[2:v]scale=640:400:force_original_aspect_ratio=decrease,pad=640:400:(ow-iw)/2:(oh-ih)/2,setsar=1[c];[a][b][c]hstack=inputs=3:shortest=1[v]','-map','[v]','-an','-c:v','libx264','-threads','4','-preset','fast','-crf','20','-pix_fmt','yuv420p','-movflags','+faststart',str(dest/'evaluation.mp4')]
