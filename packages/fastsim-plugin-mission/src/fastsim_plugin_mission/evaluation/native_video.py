@@ -2,10 +2,13 @@
 from pathlib import Path
 import hashlib,json,subprocess
 
+from .native_rollout import find_rollout
+
+
 def export_case(directory, case):
- F=Path(directory);out=F/'runs'/case;roots=sorted(out.glob('cases/*/execution-*/rollout'))
- if not roots:raise FileNotFoundError('No native rollout found')
- root=roots[-1];dest=F/'exports'/case;dest.mkdir(parents=True,exist_ok=True)
+ F=Path(directory);root=find_rollout(F/'runs'/case)
+ if root is None:raise FileNotFoundError('No native rollout found')
+ dest=F/'exports'/case;dest.mkdir(parents=True,exist_ok=True)
  inputs=[root/(x+'.mp4') for x in ['head','left-hand','right-hand']]
  for p in inputs:
   subprocess.run(['ffprobe','-v','error','-show_entries','format=duration','-of','json',str(p)],check=True,stdout=subprocess.DEVNULL)

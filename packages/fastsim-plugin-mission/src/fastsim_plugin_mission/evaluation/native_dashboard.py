@@ -5,13 +5,13 @@ import json,time,sys,mimetypes,urllib.parse,html
 F=Path.cwd()
 from fastsim_plugin_mission.evaluation.dashboard import template_bytes
 from fastsim_plugin_mission.evaluation.batch_statistics import aggregate
+from fastsim_plugin_mission.evaluation.native_rollout import find_rollout
 
 def read(p):
  try:return json.loads(p.read_text())
  except (OSError,ValueError):return {}
 def rollout(row):
- paths=sorted((Path(row.get('output',F/'runs'/row['id']))).glob('cases/*/execution-*/rollout'))
- return paths[-1] if paths else None
+ return find_rollout(row['output'] if 'output' in row else F/'runs'/row['id'])
 
 def status(case_id=None):
  state=read(F/'state.json');rows=state.get('cases',[]);active=case_id or state.get('active_case');row=next((r for r in rows if r['id']==active),None)
