@@ -6,9 +6,11 @@ MAX_SIM_DURATION_S = 300.0
 def simulation_duration_cap_s(specification):
     profile = specification.get('single_room_profile')
     if profile is not None:
-        from .single_room import ATOM_IDS, LONG_BUDGETS_S, PROFILE_VERSION
-        if (not isinstance(profile, dict) or profile.get('version') != PROFILE_VERSION or profile.get('task') not in ATOM_IDS
-                or tuple(atom['id'] for atom in specification.get('atoms', ())) != ATOM_IDS[profile['task']]):
+        from .single_room import ATOM_IDS, LONG_BUDGETS_S, MODEL_PROFILES, PROFILE_VERSION
+        task = profile.get('task') if isinstance(profile, dict) else None
+        expected = ATOM_IDS.get(MODEL_PROFILES.get(task, task)) if isinstance(task, str) else None
+        if (not isinstance(profile, dict) or profile.get('version') != PROFILE_VERSION or expected is None
+                or tuple(atom['id'] for atom in specification.get('atoms', ())) != expected):
             raise ValueError('Invalid single-room scoring profile')
         return LONG_BUDGETS_S.get(profile['task'], MAX_SIM_DURATION_S)
     return MAX_SIM_DURATION_S

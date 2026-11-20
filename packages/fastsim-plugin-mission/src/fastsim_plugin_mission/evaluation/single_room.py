@@ -17,11 +17,20 @@ ATOM_IDS = {
            'receive_coffee', 'regrasp-coffee-cup', 'navigate-straight-to-return-workstation',
            'open-right-gripper-after-return'),
 }
+MODEL_PROFILES = {'2a-model': '2a', '2b-model': '2b'}
 LONG_BUDGETS_S = {'2d': 360.0, '2e': 540.0}
 
 
 def relations(task):
-    ids = ATOM_IDS[task]
+    if task == '2a-model':
+        return dict(schema='mission-evaluation-relations/1', parallel_pick_place=[
+            dict(grasp='pick_cup_handle', carry='place_cup_upper_right-navigate',
+                 place='place_cup_upper_right'),
+            dict(approach='pick_cup_2_handle-navigate', grasp='pick_cup_2_handle',
+                 carry='place_cup_2_table_center-navigate', place='place_cup_2_table_center',
+                 approach_require_reentry=True),
+        ])
+    ids = ATOM_IDS[MODEL_PROFILES.get(task, task)]
     if task == '2a':
         gates = {
             ids[1]: dict(all_of=[], payload_grasp=ids[0], require_reentry=True),
@@ -46,17 +55,24 @@ def relations(task):
 
 def configure_source(raw, task):
     """Bind only authored source nodes. Resource resolution belongs to Core."""
-    ids = ATOM_IDS.get(task)
+    ids = ATOM_IDS.get(MODEL_PROFILES.get(task, task))
     if ids is None:
         raise ValueError(f'Unknown single-room profile {task!r}')
     nodes = raw['scenario']['behavior']['task']
     settings = dict(relationships=relations(task))
-    if task == '2a':
+    if task in ('2a', '2a-model'):
         settings['place_supports'] = {
             key: dict(support_entity_id='environment', threshold_m=.005,
-                      binding_source='explicit_source_scene006_diningtable001_tabletop')
+                      binding_source=('scene006_dining_table_source_goal_collision_patch'
+                                      if task == '2a-model' else 'explicit_source_scene006_diningtable001_tabletop'))
             for key in (ids[2], ids[6])
         }
+        if task == '2a-model':
+            for support in settings['place_supports'].values():
+                support['support_link_id'] = None
+    elif task == '2b-model':
+        # Bind after compiling the physical fixture regions.
+        del settings['relationships']
     elif task == '2e':
         settings['gripper_bindings'] = [
             dict(robot='g2', ee='right_gripper_center', joint='op3_e_r_joint1', open_position_m=-.0001),
@@ -166,7 +182,7 @@ def finish_spec(spec, task, *, container_regions=None):
     from .time_budget import evaluation_deadline_s, simulation_duration_cap_s
 
     atoms = spec['atoms']
-    expected = ATOM_IDS[task]
+    expected = ATOM_IDS[MODEL_PROFILES.get(task, task)]
     if len(atoms) != len(expected) or {atom['id'] for atom in atoms} != set(expected):
         raise ValueError(f'{task} source decomposed into unexpected atoms: {[a["id"] for a in atoms]}')
     by_id = {atom['id']: atom for atom in atoms}
@@ -175,7 +191,7 @@ def finish_spec(spec, task, *, container_regions=None):
         for index in (1, 5):
             by_id[expected[index]].update(position_tolerance_m=.30, heading_required=False)
         spec = bind_relationships(spec, relations(task))
-    if task == '2b':
+    if task in ('2b', '2b-model'):
         by_id[expected[4]]['grasp_rule'].update(tau_s=.05, stability_duration_s=.20, minimum_lift_m=.02)
         from .container_place import POLICY, validate
         if container_regions is None or set(container_regions) != {expected[2], expected[6]}:
@@ -188,6 +204,35 @@ def finish_spec(spec, task, *, container_regions=None):
             place.pop('support_surface', None)
             place.update(placement_policy=POLICY, goal_reference_entity_id=region['target_entity_id'],
                          container_region=region)
+    if task == '2a-model':
+        for atom in atoms:
+            if atom['kind'] == 'grasp':
+                atom['grasp_rule']['minimum_lift_m'] = .03
+    if task == '2b-model':
+        from .grasp_motion import BOTTOM_LIFT_POLICY
+
+        for key in container_regions:
+            by_id[key].update(position_only=True, goal_reference_link=None)
+        plate_nav, cup_nav = by_id[expected[0]], by_id[expected[3]]
+        for key in ('robot_entity_id', 'goal_candidates_xy_yaw', 'position_tolerance_m'):
+            if plate_nav[key] != cup_nav[key]:
+                raise ValueError('Distinct arrivals require the same source station and robot')
+        plate = by_id[expected[1]]
+        plate.update(grasp_policy=BOTTOM_LIFT_POLICY,
+                     bottom_lift_collision_points_m=container_regions[expected[2]]['object_hull_points_m'])
+        plate['grasp_rule'].update(minimum_lift_m=.01, tau_s=0., stability_duration_s=0.)
+        spec = bind_relationships(spec, dict(schema='mission-evaluation-relations/1', parallel_pick_place=[
+            dict(approach=expected[0], grasp=expected[1], place=expected[2]),
+            dict(approach=expected[3], grasp=expected[4], carry=expected[5], place=expected[6],
+                 approach_require_reentry=True),
+        ]))
+        source_bindings = spec['relationship_source_bindings']
+        relation = spec['relationships']
+        relation['activations'][expected[3]].update(
+            all_of=[expected[0]], require_xy_departure=True)
+        spec = bind_relationships(spec, relation)
+        spec['relationship_source_bindings'] = source_bindings + spec['relationship_source_bindings']
+        spec['provenance']['scoring_revision'] = '2b_distinct_arrivals_bottom_lift_10mm/1'
     if task in ('2a', '2b'):
         # Preserve the source-attempt binding while allowing Astra's bounded,
         # target-aware executor to retry the currently active grasp.

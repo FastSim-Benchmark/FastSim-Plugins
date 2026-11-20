@@ -10,7 +10,7 @@ import math
 
 SCHEMA = "mission-evaluation-relations/1"
 _TOP = {"schema", "activations", "unordered_object_groups"}
-_GATE = {"all_of", "any_of", "payload_grasp", "require_reentry"}
+_GATE = {"all_of", "any_of", "payload_grasp", "require_reentry", "require_xy_departure"}
 
 
 def _ids(value, field, atoms, *, allow_empty=True):
@@ -49,6 +49,10 @@ def _normalize(spec, config):
             if atom["kind"] != "navigation" or type(gate["require_reentry"]) is not bool:
                 raise ValueError("Navigation reentry policy requires a boolean: " + key)
             normalized["require_reentry"] = gate["require_reentry"]
+        if "require_xy_departure" in gate:
+            if gate.get("require_reentry") is not True or type(gate["require_xy_departure"]) is not bool:
+                raise ValueError("XY departure requires an enabled reentry gate: " + key)
+            normalized["require_xy_departure"] = gate["require_xy_departure"]
         gates[key] = normalized
     groups = config.get("unordered_object_groups", [])
     if not isinstance(groups, list):
@@ -96,9 +100,66 @@ def _normalize(spec, config):
     return dict(schema=SCHEMA, activations=gates, unordered_object_groups=admitted), order
 
 
+def _lower_parallel_pick_place(spec, config):
+    """Lower independent object branches from the authored evaluation blueprint."""
+    if not isinstance(config, dict) or 'parallel_pick_place' not in config:
+        return config
+    config = deepcopy(config)
+    branches = config.pop('parallel_pick_place')
+    if not isinstance(branches, list) or len(branches) < 2:
+        raise ValueError('Parallel pick/place requires at least two object branches')
+    atoms = {atom['id']: atom for atom in spec['atoms']}
+    activations = config.setdefault('activations', {})
+    if not isinstance(activations, dict):
+        raise ValueError('Evaluation activations must map atom IDs to gates')
+    assigned = set(activations)
+    grasps = []
+    stages = ('approach', 'grasp', 'carry', 'place')
+    kinds = ('navigation', 'grasp', 'navigation', 'place')
+    for branch in branches:
+        if (not isinstance(branch, dict)
+                or set(branch) - {*stages, 'approach_require_reentry'}
+                or not {'grasp', 'place'} <= set(branch)):
+            raise ValueError('Each parallel branch requires grasp and place atom IDs')
+        robot = None
+        previous = None
+        object_id = None
+        for stage, kind in zip(stages, kinds, strict=True):
+            if stage not in branch:
+                continue
+            key = branch[stage]
+            if type(key) is not str or key not in atoms or key in assigned:
+                raise ValueError('Parallel branch atom must be known and assigned once')
+            atom = atoms[key]
+            if atom['kind'] != kind:
+                raise ValueError('Parallel branch atom has wrong kind: ' + key)
+            owner = atom.get('robot_entity_id')
+            if not owner or robot is not None and robot != owner:
+                raise ValueError('One robot must own all stages in a parallel branch')
+            robot = owner
+            gate = {'all_of': [previous] if previous else []}
+            if stage == 'approach' and 'approach_require_reentry' in branch:
+                gate['require_reentry'] = branch['approach_require_reentry']
+            elif stage == 'grasp':
+                object_id = atom.get('object_entity_id')
+                grasps.append(key)
+            elif stage == 'carry':
+                gate.update(payload_grasp=branch['grasp'], require_reentry=True)
+            elif stage == 'place' and (not object_id or atom.get('object_entity_id') != object_id):
+                raise ValueError('Parallel branch grasp and placement must refer to the same object')
+            activations[key] = gate
+            assigned.add(key)
+            previous = key
+        if 'approach_require_reentry' in branch and 'approach' not in branch:
+            raise ValueError('Approach reentry policy requires an approach atom')
+    config.setdefault('unordered_object_groups', []).append(grasps)
+    return config
+
+
 def bind_relationships(spec, config):
     """Compile an explicitly authored relation graph without mutating its input."""
     result = deepcopy(spec)
+    config = _lower_parallel_pick_place(result, config)
     contract, order = _normalize(result, config)
     atoms = {a["id"]: a for a in result["atoms"]}
     source_bindings = []
@@ -198,7 +259,7 @@ class RelationshipGate:
             initial, reference = detector.initial_object_position, detector.reference
             ready = bool(complete(payload) and initial is not None and reference is not None
                          and relative is not None
-                         and obj.xyz_m[2] - initial[2] >= config.minimum_lift_m
+                         and detector.lift_m(obj) >= config.minimum_lift_m
                          and math.dist(relative[0], reference[0]) <= config.position_tolerance_m
                          and _rotation_distance(relative[1], reference[1]) <= config.rotation_tolerance_rad)
             reason = "awaiting_corresponding_payload"
@@ -224,9 +285,11 @@ class RelationshipGate:
         if reading.get("state") not in {"at_goal", "navigating"}:
             return reading
         at_goal = reading.get("state") == "at_goal"
+        departed = (reading["distance_m"] > reading["position_tolerance_m"]
+                    if gate.get("require_xy_departure") else not at_goal)
         if key not in self.arrivals:
-            self.arrivals[key] = not at_goal
-        if not at_goal:
+            self.arrivals[key] = departed
+        if departed:
             self.arrivals[key] = True
         if not self.arrivals[key]:
             state["navigation"].stable_since = None

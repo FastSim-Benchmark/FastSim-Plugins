@@ -14,7 +14,8 @@ import yaml
 from fastsim_plugin_mission.evaluation.action_graph import ActionGraphTracker
 from fastsim_plugin_mission.evaluation.config import EvaluationProgram
 from fastsim_plugin_mission.evaluation.grasp_motion import (
-    GraspMotionConfig, DEFAULT_GRASP_POLICY, DEFAULT_MINIMUM_LIFT_M, DEFAULT_LIFT_ONCE_MINIMUM_M,
+    BOTTOM_LIFT_POLICY, LIFT_POLICIES, GraspMotionConfig, DEFAULT_GRASP_POLICY, DEFAULT_MINIMUM_LIFT_M,
+    DEFAULT_LIFT_ONCE_MINIMUM_M,
 )
 
 from .time_budget import MAX_SIM_DURATION_S
@@ -445,7 +446,9 @@ def parse_document(raw, robot_manifests, *, place_overrides=None):
                 raise ValueError("Unknown grasp rule field")
             atom["grasp_rule"] = dict(config_defaults, **authored_rule)
             atom.setdefault("grasp_policy", DEFAULT_GRASP_POLICY)
-            if atom["grasp_policy"] in ("lifted_relative_stability/1", "lift_once/1"):
+            if atom["grasp_policy"] == BOTTOM_LIFT_POLICY and not atom.get("bottom_lift_collision_points_m"):
+                raise ValueError("Bottom-lift grasp requires object-local collision hull points")
+            if atom["grasp_policy"] in LIFT_POLICIES:
                 default_lift = (DEFAULT_LIFT_ONCE_MINIMUM_M if atom["grasp_policy"] == "lift_once/1"
                                 else DEFAULT_MINIMUM_LIFT_M)
                 atom["grasp_rule"]["minimum_lift_m"] = authored_rule.get("minimum_lift_m", default_lift)

@@ -11,7 +11,7 @@ SHELF = '/Environment/task_dishwasher/Dimensions/Source/Frame/Source/Dishwasher0
 BASKET = '/Environment/task_filter_basket'
 
 
-def compile_2b_regions(raw, atoms, *, source, project):
+def compile_2b_regions(raw, atoms, *, source, project, model_profile=False):
     from fastsim.config import load_project
     from pxr import Usd, UsdGeom, UsdPhysics
     from scipy.spatial import ConvexHull
@@ -25,7 +25,7 @@ def compile_2b_regions(raw, atoms, *, source, project):
         resource = plain(bound.manifest.variants[bound.variant_name])['resources']['model']
         if not resource.get('sha256'):
             raise ValueError('2b fixture and object models must have content hashes')
-        model = ctx.resolver.resolve(resource['uri'], base_dir=Path(bound.resource_source).parent,
+        model = ctx.resolver.resolve(resource['uri'], base_dir=Path(bound.manifest.source).parent,
                                      expected_sha256=resource['sha256'])
         stage = Usd.Stage.Open(str(model.local_path))
         if stage is None:
@@ -34,6 +34,8 @@ def compile_2b_regions(raw, atoms, *, source, project):
                            manifest_sha256=bound.manifest.digest)
 
     environment = scene['environment']
+    if model_profile and (environment.get('pose') or not environment.get('static')):
+        raise ValueError('Model receiving regions require a static identity environment')
     if environment.get('scale', [1, 1, 1]) != [1, 1, 1]:
         raise ValueError('2b receiving regions require the source environment scale')
     stage, target = component(environment)
@@ -47,9 +49,16 @@ def compile_2b_regions(raw, atoms, *, source, project):
         return np.asarray(extent.GetMin()), np.asarray(extent.GetMax())
 
     shelf_lo, shelf_hi = bounds(SHELF)
-    parts = {key: bounds(f'{BASKET}/{key}') for key in ('North', 'South', 'West', 'East', 'GridX0', 'GridY0')}
+    walls = ('North', 'South', 'West', 'East')
+    grids = ('GridX0', 'GridY0')
+    if model_profile:
+        grids = tuple(str(prim.GetName()) for prim in stage.GetPrimAtPath(BASKET).GetChildren()
+                      if str(prim.GetName()).startswith(('GridX', 'GridY')))
+        if len(grids) != 40:
+            raise ValueError('Expected 40 source filter-basket collision grid parts')
+    parts = {key: bounds(f'{BASKET}/{key}') for key in (*walls, *grids)}
     basket_lo = [parts['North'][1][0], parts['West'][1][1],
-                 max(parts[key][1][2] for key in ('GridX0', 'GridY0'))]
+                 max(parts[key][1][2] for key in grids)]
     basket_hi = [parts['South'][0][0], parts['East'][0][1],
                  min(parts[key][1][2] for key in ('North', 'South', 'West', 'East'))]
     fixtures = {
@@ -70,7 +79,7 @@ def compile_2b_regions(raw, atoms, *, source, project):
             raise ValueError(f'No collision surface for {object_id}')
         samples = np.searchsorted(np.cumsum(area) / area.sum(), (np.arange(512) + .5) / 512)
         regions[atom['id']] = dict(
-            object_entity_id=object_id, target_entity_id='environment', target_link=path.rsplit('/', 1)[1],
+            object_entity_id=object_id, target_entity_id='environment', target_link=None if model_profile else path.rsplit('/', 1)[1],
             min_xyz_m=np.asarray(low).tolist(), max_xyz_m=np.asarray(high).tolist(), minimum_inside_fraction=.5,
             projection_policy='gravity_xy_and_floor_height/1', below_floor_tolerance_m=.005,
             object_points_m=triangles[samples].mean(axis=1).tolist(),
@@ -80,3 +89,49 @@ def compile_2b_regions(raw, atoms, *, source, project):
                             reference_frame='environment root'),
         )
     return regions
+
+
+def verify_2a_tabletop(raw, atoms, *, source, project):
+    """Bind the two authored table goals to the composed scene006 tabletop."""
+    from fastsim.config import load_project
+    from pxr import Gf, Usd, UsdGeom, UsdPhysics
+
+    from .place_surface import _ray_heights
+
+    environment = raw['scenario']['scene']['environment']
+    if environment.get('pose') or environment.get('scale', [1, 1, 1]) != [1, 1, 1]:
+        raise ValueError('Scene006 tabletop must be in the identity environment frame')
+    ctx = load_project(source, project_file=project)
+    bound = ctx.registry.resolve(environment['use'], raw.get('backend', 'isaaclab'))
+    resources = plain(bound.manifest.variants[bound.variant_name])['resources']
+    model, = (resource for resource in resources.values() if resource.get('role') == 'simulation')
+    digest = model['sha256']
+    path = ctx.resolver.resolve(model['uri'], base_dir=Path(bound.manifest.source).parent,
+                                expected_sha256=digest).local_path
+    stage = Usd.Stage.Open(str(path))
+    table = '/Root/Environment/Source/living_dining_room_1/dining_table_and_chairs/diningtable001/tabletop/geometry'
+    prim = stage.GetPrimAtPath(table)
+    if not prim or not prim.HasAPI(UsdPhysics.CollisionAPI) or not UsdPhysics.CollisionAPI(prim).GetCollisionEnabledAttr().Get():
+        raise ValueError('Source dining table has no enabled tabletop collider')
+    mesh = UsdGeom.Mesh(prim)
+    transform = UsdGeom.XformCache().GetLocalToWorldTransform(prim)
+    points = np.asarray([tuple(transform.Transform(Gf.Vec3d(*p))) for p in mesh.GetPointsAttr().Get()])
+    triangles = []
+    indices = mesh.GetFaceVertexIndicesAttr().Get()
+    offset = 0
+    for size in mesh.GetFaceVertexCountsAttr().Get():
+        face = indices[offset:offset + size]
+        triangles.extend((face[0], face[i], face[i + 1]) for i in range(1, size - 1))
+        offset += size
+    geometry = points[np.asarray(triangles)]
+    bindings = []
+    for atom in atoms:
+        if atom['kind'] != 'place':
+            continue
+        goal = atom['goal_xyz_m']
+        hits = _ray_heights(geometry, goal[:2])
+        heights = hits[np.isfinite(hits)]
+        if not len(heights) or abs(goal[2] - max(heights)) > .005:
+            raise ValueError(f"Source goal {atom['id']} does not bind the actual tabletop")
+        bindings.append(dict(atomic_id=atom['id'], goal_m=goal, table_top_m=float(max(heights))))
+    return dict(prim=table, model_sha256=digest, goals=bindings)

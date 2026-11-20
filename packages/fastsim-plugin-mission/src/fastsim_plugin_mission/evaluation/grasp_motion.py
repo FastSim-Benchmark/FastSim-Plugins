@@ -7,6 +7,7 @@ continuous world-Z elevation above the initial observed object root height.
 Linear velocity is not a trigger or criterion. The explicit lift_once/1 opt-in
 latches success on the first above-threshold lift without a stable-pose interval;
 the default detector keeps its former transition and stability requirements.
+Bottom-lift evidence uses the lowest point of the world-transformed collision hull.
 """
 
 from __future__ import annotations
@@ -22,6 +23,8 @@ DEFAULT_GRASP_ROTATION_TOLERANCE_RAD = math.radians(30.0)
 DEFAULT_GRASP_POLICY = "lifted_relative_stability/1"
 DEFAULT_MINIMUM_LIFT_M = 0.01
 DEFAULT_LIFT_ONCE_MINIMUM_M = 0.03
+BOTTOM_LIFT_POLICY = "bottom_lift_once/1"
+LIFT_POLICIES = ("lifted_relative_stability/1", "lift_once/1", BOTTOM_LIFT_POLICY)
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,14 +94,19 @@ def _rotation_distance(a, b):
 class GraspMotionDetector:
     """Observe object translation followed by stable relative pose."""
 
-    def __init__(self, config: GraspMotionConfig, *, lift_only: bool = False):
+    def __init__(self, config: GraspMotionConfig, *, lift_only: bool = False, bottom_points=()):
         if type(lift_only) is not bool or (lift_only and config.minimum_lift_m <= 0):
             raise ValueError("lift-only grasp requires a positive lift threshold")
         self.lift_only = lift_only
+        if bottom_points and (not lift_only or any(len(v) != 3 or not all(
+                type(x) in (int, float) and math.isfinite(x) for x in v) for v in bottom_points)):
+            raise ValueError("Bottom lift requires finite object-local collision hull points")
+        self.bottom_points = tuple(tuple(p) for p in bottom_points)
         self.config = config
         self.state = "waiting_for_motion"
         self.previous_time = None
         self.initial_object_position = None
+        self.initial_bottom_z = None
         self.motion_time = None
         self.t0 = None
         self.reference = None
@@ -117,18 +125,40 @@ class GraspMotionDetector:
         self.last_result = result
         return result
 
+    def _bottom_z(self, obj):
+        q = _unit(obj.quat_xyzw)
+        if q is None:
+            return math.nan
+        return obj.xyz_m[2] + min(_rotate(q, p)[2] for p in self.bottom_points)
+
+    def observe_baseline(self, snapshot):
+        if self.initial_object_position is None:
+            obj = self._pose(snapshot, self.config.object_entity_id, None)
+            if obj is not None and all(math.isfinite(x) for x in obj.xyz_m):
+                self.initial_object_position = obj.xyz_m
+                if self.bottom_points:
+                    self.initial_bottom_z = self._bottom_z(obj)
+
+    def lift_m(self, obj):
+        if self.bottom_points:
+            return self._bottom_z(obj) - self.initial_bottom_z
+        return obj.xyz_m[2] - self.initial_object_position[2]
+
     def update(self, snapshot: EvaluationSnapshot):
         if self.state in ("passed", "failed"):
             return self.last_result
         now = snapshot.evidence.sim_time_s
         obj = self._pose(snapshot, self.config.object_entity_id, None)
         gripper = self._pose(snapshot, self.config.gripper_entity_id, self.config.gripper_link_id)
-        if obj is None or gripper is None:
+        if obj is None or (gripper is None and not self.bottom_points):
             if self.state in ("grace", "verifying"):
                 self.state = "failed"
             self.previous_time = now
             return self._result(reason="required_pose_unavailable")
-        if not all(math.isfinite(x) for x in (*obj.xyz_m, *obj.quat_xyzw, *gripper.xyz_m, *gripper.quat_xyzw)):
+        object_pose_valid = all(math.isfinite(x) for x in (*obj.xyz_m, *obj.quat_xyzw))
+        gripper_pose_valid = gripper is not None and all(
+            math.isfinite(x) for x in (*gripper.xyz_m, *gripper.quat_xyzw))
+        if not object_pose_valid or (not gripper_pose_valid and not self.bottom_points):
             if self.state in ("grace", "verifying"):
                 self.state = "failed"
             self.previous_time = now
@@ -138,10 +168,14 @@ class GraspMotionDetector:
             self.previous_time = now
             return self._result(reason="sample_gap")
         self.previous_time = now
-        if self.initial_object_position is None:
-            self.initial_object_position = obj.xyz_m
+        self.observe_baseline(snapshot)
         displacement = math.dist(obj.xyz_m, self.initial_object_position)
-        lift = obj.xyz_m[2] - self.initial_object_position[2]
+        lift = self.lift_m(obj)
+        if not math.isfinite(lift):
+            self.state = "failed"
+            return self._result(reason="invalid_quaternion")
+        lift_evidence = (dict(initial_bottom_z_m=self.initial_bottom_z, bottom_z_m=self.initial_bottom_z + lift,
+                              lift_reference="lowest_world_z_of_collision_hull") if self.bottom_points else {})
         if self.config.minimum_lift_m > 0 and lift < self.config.minimum_lift_m:
             # A push followed by a stationary object and hand is not a lift.
             # Nor can a brief bounce accumulate time toward a stable grasp.
@@ -150,19 +184,21 @@ class GraspMotionDetector:
             self.max_position_error_m = self.max_rotation_error_rad = 0.0
             return self._result(displacement_m=displacement, lift_m=lift,
                                 minimum_lift_m=self.config.minimum_lift_m,
-                                reason="sustained_lift_not_observed")
+                                reason="plate_bottom_lift_not_observed" if self.bottom_points else "sustained_lift_not_observed",
+                                **lift_evidence)
         if self.lift_only:
             # Capture one pose for subsequent payload-navigation admission.
             # This does not wait for, or impose, relative-pose stability on pick.
-            self.reference = _relative(gripper, obj)
-            if self.reference is None:
+            self.reference = _relative(gripper, obj) if gripper_pose_valid else None
+            if self.reference is None and not self.bottom_points:
                 self.state = "failed"
                 return self._result(reason="invalid_quaternion", displacement_m=displacement)
             self.motion_time = self.t0 = now
             self.state = "passed"
             return self._result(displacement_m=displacement, lift_m=lift,
                                 minimum_lift_m=self.config.minimum_lift_m,
-                                completion_policy="lift_once/1", stability_required=False)
+                                completion_policy=BOTTOM_LIFT_POLICY if self.bottom_points else "lift_once/1",
+                                stability_required=False, **lift_evidence)
         if self.state == "waiting_for_lift":
             self.state = "waiting_for_motion"
         if self.state == "waiting_for_motion" and displacement >= self.config.motion_position_threshold_m:

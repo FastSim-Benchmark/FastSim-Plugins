@@ -53,10 +53,15 @@ def prepare_specification(source, project, output, *, sample_id, source_uri, dur
     if single_room_profile is not None:
         from .single_room import finish_spec
         regions = None
-        if single_room_profile == '2b':
+        if single_room_profile in ('2b', '2b-model'):
             from .single_room_geometry import compile_2b_regions
-            regions = compile_2b_regions(raw, specification['atoms'], source=source, project=project)
+            regions = compile_2b_regions(raw, specification['atoms'], source=source, project=project,
+                                         model_profile=single_room_profile == '2b-model')
         specification = finish_spec(specification, single_room_profile, container_regions=regions)
+        if single_room_profile == '2a-model':
+            from .single_room_geometry import verify_2a_tabletop
+            specification['provenance']['dining_table_collision'] = verify_2a_tabletop(
+                raw, specification['atoms'], source=source, project=project)
     if coffee_regions:
         specification.setdefault('provenance',{})['compiled_coffee_regions']=coffee_regions
     output.parent.mkdir(parents=True,exist_ok=True)
