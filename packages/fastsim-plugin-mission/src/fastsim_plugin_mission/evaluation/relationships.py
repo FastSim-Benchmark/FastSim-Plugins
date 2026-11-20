@@ -9,8 +9,9 @@ import heapq
 import math
 
 SCHEMA = "mission-evaluation-relations/1"
+PAYLOAD_MINIMUM_CLEARANCE_M = .01
 _TOP = {"schema", "activations", "unordered_object_groups"}
-_GATE = {"all_of", "any_of", "payload_grasp", "require_reentry"}
+_GATE = {"all_of", "any_of", "payload_grasp", "require_reentry", "payload_minimum_clearance_m"}
 
 
 def _ids(value, field, atoms, *, allow_empty=True):
@@ -45,6 +46,13 @@ def _normalize(spec, config):
                     or atom.get("robot_entity_id") != atoms[payload].get("robot_entity_id")):
                 raise ValueError("Navigation payload must bind a grasp of the same robot: " + key)
             normalized["payload_grasp"] = payload
+        if "payload_minimum_clearance_m" in gate:
+            clearance = gate["payload_minimum_clearance_m"]
+            grasp = atoms.get(normalized.get("payload_grasp"))
+            if (grasp is None or type(clearance) not in (float, int)
+                    or not math.isfinite(clearance) or clearance <= 0):
+                raise ValueError("Independent carry clearance requires a bound grasp and positive SI threshold: " + key)
+            normalized["payload_minimum_clearance_m"] = float(clearance)
         if "require_reentry" in gate:
             if atom["kind"] != "navigation" or type(gate["require_reentry"]) is not bool:
                 raise ValueError("Navigation reentry policy requires a boolean: " + key)
@@ -100,6 +108,9 @@ def bind_relationships(spec, config):
     """Compile an explicitly authored relation graph without mutating its input."""
     result = deepcopy(spec)
     contract, order = _normalize(result, config)
+    for gate in contract["activations"].values():
+        if "payload_grasp" in gate:
+            gate["payload_minimum_clearance_m"] = PAYLOAD_MINIMUM_CLEARANCE_M
     atoms = {a["id"]: a for a in result["atoms"]}
     source_bindings = []
     for key in config.get("activations", {}):
@@ -196,9 +207,18 @@ class RelationshipGate:
             hand = detector._pose(snapshot, config.gripper_entity_id, config.gripper_link_id)
             relative = _relative(hand, obj) if obj is not None and hand is not None else None
             initial, reference = detector.initial_object_position, detector.reference
-            ready = bool(complete(payload) and initial is not None and reference is not None
+            clearance = gate.get("payload_minimum_clearance_m", config.minimum_lift_m)
+            grip_ok = True
+            if "payload_minimum_clearance_m" in gate and grasp.get("attempt_identity"):
+                watch = evaluator.gripper_attempts[grasp["attempt_identity"]]
+                attempt = grasp.get("observed_grasp_attempt", grasp["atom"]["gripper_attempt"]["ordinal"])
+                grip_ok = (watch["available"] and watch["closed"] and watch["opening_since_s"] is None
+                           and watch["ordinal"] == attempt)
+                if complete(payload) and not watch["available"]:
+                    state["errors"].add("navigation_payload_gripper_unavailable")
+            ready = bool(grip_ok and complete(payload) and initial is not None and reference is not None
                          and relative is not None
-                         and obj.xyz_m[2] - initial[2] >= config.minimum_lift_m
+                         and obj.xyz_m[2] - initial[2] >= clearance
                          and math.dist(relative[0], reference[0]) <= config.position_tolerance_m
                          and _rotation_distance(relative[1], reference[1]) <= config.rotation_tolerance_rad)
             reason = "awaiting_corresponding_payload"

@@ -206,6 +206,8 @@ def nav_engine():
         robot_entity_id="robots.unit",
         base_joints=["linear_one", "linear_two", "heading"],
         goal_candidates_xy_yaw=[[11, 22, 2], [11, 22, 0]],
+        position_tolerance_m=0.15,
+        heading_required=True,
     )
     spec = compile_spec(dict(evaluation=dict(atomic_tasks=[atom])), sample_id="s", duration_s=0.2)
     joints = tuple(
@@ -225,7 +227,8 @@ def test_navigation_uses_physical_declared_base_and_one_complete_candidate():
     action = report["actions"]["travel"]
     assert action["score"] == 100 and action["success"] is True
     assert action["metrics"]["actual_xy_yaw"] == (11, 22, 0)
-    assert action["current_conditions_passed"] is False
+    assert action["current_conditions_passed"] is True
+    assert action["current_metrics"]["diagnostic_yaw_error_rad"] == pytest.approx(1)
     assert action["completed_at_sim_time_s"] == 0.1
 
 
@@ -237,13 +240,30 @@ def test_navigation_missing_evidence_is_unknown_not_model_failure():
     assert report["total_score"] is None and report["actions"]["travel"]["status"] == "unknown"
 
 
-def test_navigation_does_not_mix_position_and_heading_from_different_goals():
+@pytest.mark.parametrize(("distance", "passes"), [(0.50, True), (0.501, False)])
+def test_navigation_uses_shared_xy_limit_and_ignores_heading(distance, passes):
     engine = nav_engine()
-    engine.states["travel"]["atom"]["goal_candidates_xy_yaw"] = [[11, 22, 2], [100, 100, 0]]
+    atom = engine.states["travel"]["atom"]
+    assert atom["position_tolerance_m"] == 0.50
+    assert atom["heading_required"] is False
+    atom["goal_candidates_xy_yaw"] = [[11 + distance, 22, 2], [100, 100, 0]]
     for t in (0, 0.1, 0.2):
         engine.update(nav_snapshot(t))
     report = engine.report(dict(status="simulation_budget_exhausted", sim_duration_s=0.2))
-    assert report["success"] is False and report["total_score"] == 0
+    assert report["success"] is passes
+    assert report["total_score"] == (100 if passes else 0)
+    assert report["actions"]["travel"]["metrics"]["diagnostic_yaw_error_rad"] == pytest.approx(2)
+
+def test_position_only_navigation_can_score_with_no_measured_base_yaw():
+    from dataclasses import replace
+
+    engine = nav_engine()
+    for t in (0, 0.1, 0.2):
+        snapshot = nav_snapshot(t)
+        engine.update(replace(snapshot, joints=snapshot.joints[:2]))
+    report = engine.report(dict(status="simulation_budget_exhausted", sim_duration_s=0.2))
+    assert report["success"] is True
+    assert report["actions"]["travel"]["metrics"]["diagnostic_yaw_error_rad"] is None
 
 
 def test_semantic_mode_rejects_old_fixed_list_that_omits_navigation(tmp_path):

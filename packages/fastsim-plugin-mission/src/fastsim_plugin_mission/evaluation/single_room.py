@@ -147,8 +147,7 @@ def bind_microwave(raw, robots, read_goal):
         dict(id='grasp_beverage', kind='grasp', label='抓取饮料',
              source_nodes=['pick-boxed-beverage-a-close', 'pick-boxed-beverage-a-lift'], **deepcopy(common)),
         dict(id='carry_to_microwave', kind='navigation', label='携饮料导航', robot_entity_id=cycle['robot_entity_id'],
-             goal_candidates_xy_yaw=[list(goal.row) for goal in nav.goals], position_tolerance_m=.30,
-             heading_required=False, source_nodes=['translate-straight-to-goal'],
+             goal_candidates_xy_yaw=[list(goal.row) for goal in nav.goals], source_nodes=['translate-straight-to-goal'],
              base_joints=['joint_mobile_forward', 'joint_mobile_side', 'joint_mobile_yaw']),
         open_door,
         dict(id='place_beverage', kind='place', label='饮料放入微波炉', release_joint=name,
@@ -172,8 +171,6 @@ def finish_spec(spec, task, *, container_regions=None):
     by_id = {atom['id']: atom for atom in atoms}
     spec['atoms'] = [by_id[key] for key in expected]
     if task == '2e':
-        for index in (1, 5):
-            by_id[expected[index]].update(position_tolerance_m=.30, heading_required=False)
         spec = bind_relationships(spec, relations(task))
     if task == '2b':
         by_id[expected[4]]['grasp_rule'].update(tau_s=.05, stability_duration_s=.20, minimum_lift_m=.02)

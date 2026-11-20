@@ -225,9 +225,16 @@ def export(run, scoring, output, *, cameras=None, physics_hz=60, fps=15, capture
                     )
                 elif a.get("kind") == "navigation":
                     m = a.get("metrics", {})
-                    distance, yaw = m.get("distance_m"), m.get("yaw_error_rad")
+                    rule = a.get("rule", {})
+                    heading_required = rule.get("heading_required", True)
+                    distance = m.get("distance_m")
+                    yaw = m.get("yaw_error_rad" if heading_required else "diagnostic_yaw_error_rad")
                     text = "位置误差 —" if distance is None else f"位置误差 {distance * 100:.2f} cm"
+                    if rule.get("position_tolerance_m") is not None:
+                        text += f" / {rule['position_tolerance_m'] * 100:g} cm"
                     text += "；朝向误差 —" if yaw is None else f"；朝向误差 {math.degrees(yaw):.2f}°"
+                    if not heading_required:
+                        text += "（仅诊断）"
                     draw.text((x, y + 31), text, font=small, fill="white")
             if i == count - 1:
                 score = final["total_score"]

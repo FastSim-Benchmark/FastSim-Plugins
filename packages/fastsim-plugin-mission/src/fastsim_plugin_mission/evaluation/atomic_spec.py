@@ -11,7 +11,7 @@ from typing import Any
 
 import yaml
 
-from fastsim_plugin_mission.evaluation.action_graph import ActionGraphTracker
+from fastsim_plugin_mission.evaluation.action_graph import ActionGraphTracker, NAVIGATION_POSITION_TOLERANCE_M
 from fastsim_plugin_mission.evaluation.config import EvaluationProgram
 from fastsim_plugin_mission.evaluation.grasp_motion import (
     GraspMotionConfig, DEFAULT_GRASP_POLICY, DEFAULT_MINIMUM_LIFT_M, DEFAULT_LIFT_ONCE_MINIMUM_M,
@@ -368,7 +368,8 @@ def parse_document(raw, robot_manifests, *, place_overrides=None):
                 or any(type(v) is not str or not v for v in names)
             ):
                 raise ValueError("Navigation base_joints must be an ordered distinct triple")
-            atom.setdefault("position_tolerance_m", 0.15)
+            atom["position_tolerance_m"] = NAVIGATION_POSITION_TOLERANCE_M
+            atom["heading_required"] = False
             atom.setdefault("yaw_tolerance_rad", 0.20)
             atom.setdefault("hold_s", 0.1)
             for field in ("position_tolerance_m", "yaw_tolerance_rad", "hold_s"):

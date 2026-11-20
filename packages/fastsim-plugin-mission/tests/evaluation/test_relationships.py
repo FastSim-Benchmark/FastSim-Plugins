@@ -89,6 +89,11 @@ def test_hold_time_cannot_accumulate_across_inactive_payload_intervals():
  e.update(point(.2,0));e.update(point(.3,1));assert e.states['a']['completion'] is None
  e.update(point(.4,1));assert e.states['a']['completion'] is not None
 
+def test_new_payload_gate_uses_one_centimeter_instead_of_source_override():
+ s=compile([grasp('pick','a',1),nav('carry',1)],{'carry':{
+    'payload_grasp':'pick','payload_minimum_clearance_m':.03}})
+ assert s['relationships']['activations']['carry']['payload_minimum_clearance_m']==.01
+
 def test_place_activation_is_enforced_instead_of_silently_ignored():
  s=compile([place('p','a',1),nav('arrival',5)],{'p':{'all_of':['arrival']}});e=AtomicEvaluator(s,catalog())
  e.update(point(0,a=(1,0,0)));e.update(point(.1,a=(1,0,0)))
