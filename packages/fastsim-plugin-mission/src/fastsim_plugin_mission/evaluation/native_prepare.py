@@ -45,6 +45,9 @@ def prepare_specification(source, project, output, *, sample_id, source_uri, dur
         from .fruit_geometry import compile_geometry_inputs
         geometry = compile_geometry_inputs(raw, project=project, source_path=source,
             asset_library=Path(asset_library) if asset_library else None)
+    if single_room_profile == '2c':
+        from .refrigerator_2c import bind_shelf
+        bind_shelf(raw, source=source, project=project)
     if single_room_profile == '2d':
         from .single_room import bind_microwave
         bind_microwave(raw, robots, read_goal)

@@ -100,6 +100,7 @@ def model_run(source, configuration, output):
     # learned policy must not execute or require the expert's task/solver graph.
     runtime["scenario"]["behavior"] = {}
     runtime["scenario"].pop("evaluation", None)
+    runtime.pop("evaluation", None)
     plugins = runtime.setdefault("plugins", {})
     exclusions = source_plugin_exclusions(source, configuration)
     for name in exclusions["requested_instances"] if exclusions is not None else ():

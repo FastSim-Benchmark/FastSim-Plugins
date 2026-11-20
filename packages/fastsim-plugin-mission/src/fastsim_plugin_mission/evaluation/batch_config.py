@@ -243,6 +243,9 @@ def admit(episode, cfg):
         coffee_regions.append(dict(atomic_id=atom.get("id"), object_entity_id=cup,
                                    geometry_sha256=atom["cup_region"]["geometry_sha256"],
                                    source="core_bound_source_collision_geometry"))
+    if profile == '2c':
+        from .refrigerator_2c import bind_shelf
+        bind_shelf(source_document, source=source, project=project)
     if profile == '2d':
         from .single_room import bind_microwave
         bind_microwave(source_document, robots, read_goal)
