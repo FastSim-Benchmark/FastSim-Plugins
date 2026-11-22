@@ -41,7 +41,7 @@ plugins:
 | --- | --- | --- |
 | `pick` | 抓取目标末端位姿，再检查夹爪关节闭合 | 不使用后续抬升；`acquire` 只在旧动作序列实际展开为 Motion 时按子 Motion 检查 |
 | `move`、`insert`、`retreat` | 解析后的目标位姿与实际末端或被操作物体位姿 | `trans.from_object` 指定被操作对象；目标 `pose.object` 是参考对象。EE/robot 相对目标在动作首次观测时固定 |
-| `navigate` 或 `custom` navigation Motion | 机器人根位姿或嵌入底盘关节到 YAML 目标 XY/朝向 | 不看杯子进入哪个区域 |
+| `navigate` 或 `custom` navigation Motion | 用机器人根位姿或嵌入底盘关节计算实测底盘 XY，到 YAML 目标的欧氏距离 ≤50 cm | 航向误差仅供诊断 |
 | `move_to_joint_state`、`grasp`、`release` 或 `custom` joints Motion | 实际关节位置到目标 | 不能由闭爪推断物体已抓住；执行时临选的 `goalset` 未记录候选则 UNKNOWN |
 | `place` | 被放对象到目标距离，且随后夹爪达到打开目标 | 距离 ≤2/4/6/8/10 cm 得 100/80/60/40/20，其余 0；以上阈值来自既有 1e 评分。当前完成窗口为 10 cm |
 | `click` | 唯一可确定的按钮棱柱关节按入位移 ≥0.2 mm，且开始回弹 ≥0.05 mm | 读取按钮自身关节；多个候选或缺状态 UNKNOWN。阈值可由 `action_evaluation` 配置 |

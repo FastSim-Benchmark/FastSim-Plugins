@@ -1,4 +1,4 @@
-"""Source bindings for the versioned 2a, 2b, 2d and 2e scoring profiles."""
+"""Source bindings for the versioned 2a through 2e scoring profiles."""
 
 from copy import deepcopy
 import math
@@ -12,13 +12,15 @@ ATOM_IDS = {
            'place_cup_2_table_center'),
     '2b': ('navigate-plate-counter', 'pick_dirty_plate_rim', 'place_plate_rack_slot', 'navigate-1',
            'pick_dirty_cup_handle', 'navigate-2', 'place_cup_filter_basket'),
+    '2c': ('grasp_beverage', 'carry_to_opening', 'open_refrigerator', 'carry_to_placement',
+           'place_beverage', 'navigate_to_closing', 'close_refrigerator'),
     '2d': ('grasp_beverage', 'carry_to_microwave', 'open_microwave', 'place_beverage', 'close_microwave'),
     '2e': ('move-to-mug-grasp', 'navigate-straight-to-coffee-workstation', 'open-right-gripper-after-place',
            'receive_coffee', 'regrasp-coffee-cup', 'navigate-straight-to-return-workstation',
            'open-right-gripper-after-return'),
 }
 MODEL_PROFILES = {'2a-model': '2a', '2b-model': '2b'}
-LONG_BUDGETS_S = {'2d': 360.0, '2e': 540.0}
+LONG_BUDGETS_S = {'2c': 360.0, '2d': 360.0, '2e': 540.0}
 
 
 def relations(task):
@@ -41,6 +43,14 @@ def relations(task):
         gates = {
             ids[3]: dict(all_of=[ids[0]], require_reentry=True),
             ids[5]: dict(all_of=[ids[3]], payload_grasp=ids[4], require_reentry=True),
+        }
+    elif task == '2c':
+        gates = {
+            ids[1]: dict(all_of=[], payload_grasp=ids[0], require_reentry=True),
+            ids[3]: dict(all_of=[ids[2]], payload_grasp=ids[0], require_reentry=True),
+            ids[4]: dict(all_of=[ids[2], ids[0]]),
+            ids[5]: dict(all_of=[ids[3]], require_reentry=True),
+            ids[6]: dict(all_of=[ids[2], ids[5]]),
         }
     else:
         gates = {key: dict(all_of=[ids[index - 1]]) for index, key in enumerate(ids) if index}
@@ -96,6 +106,9 @@ def configure_source(raw, task):
         # The semantic lowering assigns source ordering. Apply these gates to
         # the resulting stable IDs after verifying the exact seven-task graph.
         del settings['relationships']
+    elif task == '2c':
+        from .refrigerator_2c import source_atoms
+        settings['atomic_tasks'] = source_atoms(raw)
     elif task == '2d':
         settings['gripper_bindings'] = [
             dict(robot='g2_right', ee='right_gripper_center', joint='op3_e_r_joint1', open_position_m=-.0001),
@@ -163,8 +176,7 @@ def bind_microwave(raw, robots, read_goal):
         dict(id='grasp_beverage', kind='grasp', label='抓取饮料',
              source_nodes=['pick-boxed-beverage-a-close', 'pick-boxed-beverage-a-lift'], **deepcopy(common)),
         dict(id='carry_to_microwave', kind='navigation', label='携饮料导航', robot_entity_id=cycle['robot_entity_id'],
-             goal_candidates_xy_yaw=[list(goal.row) for goal in nav.goals], position_tolerance_m=.30,
-             heading_required=False, source_nodes=['translate-straight-to-goal'],
+             goal_candidates_xy_yaw=[list(goal.row) for goal in nav.goals], source_nodes=['translate-straight-to-goal'],
              base_joints=['joint_mobile_forward', 'joint_mobile_side', 'joint_mobile_yaw']),
         open_door,
         dict(id='place_beverage', kind='place', label='饮料放入微波炉', release_joint=name,
@@ -188,8 +200,6 @@ def finish_spec(spec, task, *, container_regions=None):
     by_id = {atom['id']: atom for atom in atoms}
     spec['atoms'] = [by_id[key] for key in expected]
     if task == '2e':
-        for index in (1, 5):
-            by_id[expected[index]].update(position_tolerance_m=.30, heading_required=False)
         spec = bind_relationships(spec, relations(task))
     if task in ('2b', '2b-model'):
         by_id[expected[4]]['grasp_rule'].update(tau_s=.05, stability_duration_s=.20, minimum_lift_m=.02)

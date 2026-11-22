@@ -13,6 +13,7 @@ class NavigationDetector:
         if "heading_required" in atom and type(atom["heading_required"]) is not bool:
             raise ValueError("Navigation heading_required must be a boolean")
         self.atom = atom
+        self.heading_required = atom.get("heading_required", True)
         self.joints = []
         for index, name in enumerate(atom.get("base_joints") or []):
             found = [
@@ -39,13 +40,15 @@ class NavigationDetector:
             ),
             None,
         )
-        if pose is None or not all(math.isfinite(v) for v in (*pose.xyz_m, *pose.quat_xyzw)):
+        if pose is None or not all(math.isfinite(v) for v in pose.xyz_m):
             self.last_result = dict(passed=None, reason="navigation_root_pose_unavailable")
             return self.last_result
-        if abs(math.hypot(*pose.quat_xyzw) - 1.0) > 1e-4:
+        valid_root_rotation = abs(math.hypot(*pose.quat_xyzw) - 1.0) <= 1e-4
+        if not valid_root_rotation and (self.joints or self.heading_required):
             self.last_result = dict(passed=None, reason="navigation_root_quaternion_invalid")
             return self.last_result
-        actual = (*pose.xyz_m[:2], _yaw(pose.quat_xyzw))
+        root_yaw = _yaw(pose.quat_xyzw) if valid_root_rotation else None
+        actual = (*pose.xyz_m[:2], root_yaw)
         if self.joints:
             positions = [
                 next(
@@ -58,24 +61,28 @@ class NavigationDetector:
                 )
                 for key, unit in self.joints
             ]
-            if any(v is None or not math.isfinite(v) for v in positions):
+            missing = [v is None or not math.isfinite(v) for v in positions]
+            if any(missing[:2]) or (self.heading_required and missing[2]):
                 self.last_result = dict(passed=None, reason="navigation_declared_base_joint_unavailable")
                 return self.last_result
-            actual = PlanarMapping(actual).to_parent(tuple(positions))
+            embedded_yaw = 0.0 if missing[2] else positions[2]
+            x, y, yaw = PlanarMapping((*pose.xyz_m[:2], root_yaw)).to_parent((*positions[:2], embedded_yaw))
+            actual = (x, y, None if missing[2] else yaw)
         tolerance = self.atom["position_tolerance_m"]
         yaw_tolerance = self.atom["yaw_tolerance_rad"]
         candidates = [
-            (math.dist(actual[:2], g[:2]), abs(_wrap(actual[2] - g[2])), g) for g in self.atom["goal_candidates_xy_yaw"]
+            (math.dist(actual[:2], g[:2]), None if actual[2] is None else abs(_wrap(actual[2] - g[2])), g)
+            for g in self.atom["goal_candidates_xy_yaw"]
         ]
         distance, yaw_error, goal = min(
             candidates,
             key=lambda r: (
-                not (r[0] <= tolerance and (not self.atom.get('heading_required', True) or r[1] <= yaw_tolerance)),
+                not (r[0] <= tolerance and (not self.heading_required or r[1] <= yaw_tolerance)),
                 r[0],
-                r[1],
+                r[1] if self.heading_required else 0.0,
             ),
         )
-        passed = distance <= tolerance and (not self.atom.get('heading_required', True) or yaw_error <= yaw_tolerance)
+        passed = distance <= tolerance and (not self.heading_required or yaw_error <= yaw_tolerance)
         now = snapshot.evidence.sim_time_s
         if passed:
             if self.stable_since is None:
@@ -95,7 +102,7 @@ class NavigationDetector:
             yaw_tolerance_rad=yaw_tolerance,
             base_source="declared_embedded_base_joints" if self.joints else "robot_root",
         )
-        if not self.atom.get("heading_required", True):
+        if not self.heading_required:
             self.last_result["heading_required"] = False
             self.last_result["diagnostic_yaw_error_rad"] = self.last_result.pop("yaw_error_rad")
             self.last_result.pop("yaw_tolerance_rad")

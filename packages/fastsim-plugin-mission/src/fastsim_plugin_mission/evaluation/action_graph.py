@@ -26,6 +26,7 @@ from fastsim_plugin_mission.task.motions.models import (
 from fastsim_plugin_mission.task.planar import PlanarMapping
 from fastsim_plugin_mission.task.pose.models import PoseFrame, PoseSource, PoseTarget
 
+NAVIGATION_POSITION_TOLERANCE_M = 0.50
 PLACE_TIERS_M = ((0.02, 100), (0.04, 80), (0.06, 60), (0.08, 40), (0.10, 20))
 
 
@@ -113,7 +114,7 @@ class ActionGraphTracker:
         *,
         position_tolerance_m: float = 0.05,
         angle_tolerance_rad: float = 0.20,
-        navigation_tolerance_m: float = 0.15,
+        navigation_tolerance_m: float = NAVIGATION_POSITION_TOLERANCE_M,
         joint_tolerance: float = 0.005,
         button_threshold_m: float = 0.0002,
         button_rebound_m: float = 0.00005,
@@ -515,41 +516,44 @@ class ActionGraphTracker:
         source = "robot_root"
         base_names = ("joint_mobile_forward", "joint_mobile_side", "joint_mobile_yaw")
         identities = [self.joints.get((entity, name)) for name in base_names]
-        if all(identity is not None for identity in identities):
+        if all(identity is not None for identity in identities[:2]):
             values = [
                 next(
                     (
                         joint.position
                         for joint in snapshot.joints
-                        if joint.entity_id == entity and joint.joint_id == identity[0]
+                        if identity is not None and joint.entity_id == entity and joint.joint_id == identity[0]
                     ),
                     None,
                 )
                 for identity in identities
             ]
-            if any(value is None for value in values):
+            if any(value is None or not math.isfinite(value) for value in values[:2]):
                 return MotionReading(None, f"embedded base joint state unavailable: {motion.robot}")
+            measured_yaw = values[2] is not None and math.isfinite(values[2])
             current_x, current_y, current_yaw = PlanarMapping((pose.xyz_m[0], pose.xyz_m[1], current_yaw)).to_parent(
-                tuple(values)
+                (*values[:2], values[2] if measured_yaw else 0.0)
             )
+            if not measured_yaw:
+                current_yaw = None
             current_xy = (current_x, current_y)
             source = "embedded_base_joints"
         selected_goal = min(
             motion.goals,
-            key=lambda goal: math.dist(current_xy, (goal.x, goal.y)) + abs(_wrap(current_yaw - goal.yaw)) * 0.01,
+            key=lambda goal: math.dist(current_xy, (goal.x, goal.y)),
         )
         distance = math.dist(current_xy, (selected_goal.x, selected_goal.y))
-        angle = abs(_wrap(current_yaw - selected_goal.yaw))
+        angle = None if current_yaw is None else abs(_wrap(current_yaw - selected_goal.yaw))
         return MotionReading(
-            distance <= self.navigation_tolerance_m and angle <= self.angle_tolerance_rad,
+            distance <= self.navigation_tolerance_m,
             evidence={
                 "robot": entity,
                 "base_source": source,
                 "goal_xy_yaw": (selected_goal.x, selected_goal.y, selected_goal.yaw),
                 "distance_m": distance,
-                "yaw_error_rad": angle,
+                "diagnostic_yaw_error_rad": angle,
                 "position_tolerance_m": self.navigation_tolerance_m,
-                "yaw_tolerance_rad": self.angle_tolerance_rad,
+                "heading_required": False,
             },
         )
 

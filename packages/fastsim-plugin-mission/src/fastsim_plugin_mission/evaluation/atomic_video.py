@@ -62,6 +62,8 @@ def export(run, scoring, output, *, cameras=None, physics_hz=60, fps=15, capture
     batchpath = scoring / "batch-summary-after-episode.json"
     batch = json.loads(batchpath.read_text()) if batchpath.exists() else {}
     atom_ids = tuple(final["actions"])
+    deadline = final.get("evaluation_deadline_s")
+    time_limit_caption = f"本条仿真限时 {deadline:g} 秒。" if deadline is not None else "以本条仿真限时结算。"
     hud_rows = math.ceil(len(atom_ids) / 2)
     columns = min(3, len(cameras))
     camera_rows = math.ceil(len(cameras) / columns)
@@ -225,9 +227,16 @@ def export(run, scoring, output, *, cameras=None, physics_hz=60, fps=15, capture
                     )
                 elif a.get("kind") == "navigation":
                     m = a.get("metrics", {})
-                    distance, yaw = m.get("distance_m"), m.get("yaw_error_rad")
+                    rule = a.get("rule", {})
+                    heading_required = rule.get("heading_required", True)
+                    distance = m.get("distance_m")
+                    yaw = m.get("yaw_error_rad" if heading_required else "diagnostic_yaw_error_rad")
                     text = "位置误差 —" if distance is None else f"位置误差 {distance * 100:.2f} cm"
+                    if rule.get("position_tolerance_m") is not None:
+                        text += f" / {rule['position_tolerance_m'] * 100:g} cm"
                     text += "；朝向误差 —" if yaw is None else f"；朝向误差 {math.degrees(yaw):.2f}°"
+                    if not heading_required:
+                        text += "（仅诊断）"
                     draw.text((x, y + 31), text, font=small, fill="white")
             if i == count - 1:
                 score = final["total_score"]
@@ -260,7 +269,7 @@ def export(run, scoring, output, *, cameras=None, physics_hz=60, fps=15, capture
                  + ("任一箱180°即成功，50分也可成功。" if final.get("success_policy") == ANY_FLIP_SUCCESS
                     else "按历史规则全部源箱体180°才成功。")
                  if final.get("score_aggregation") == "sum"
-                 else "每个原子任务按 YAML 指标评分；本条总分为原子分的平均，全部达标才成功；单条最多300秒仿真。"),
+                 else "每个原子任务按 YAML 指标评分；本条总分为原子分的平均，全部达标才成功。" + time_limit_caption),
                 font=small,
                 fill="#adbed2",
             )

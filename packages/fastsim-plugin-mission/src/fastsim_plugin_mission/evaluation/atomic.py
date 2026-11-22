@@ -1051,7 +1051,7 @@ class AtomicEvaluator:
                     if any_flip_success(self.spec) else "All source boxes must reach stable 180deg to succeed. ")
                  if self.score_aggregation == "sum" else "YAML atomic completion checkpoints; arithmetic mean. ")
                 + ("Controller failure or simulation budget end settles the current valid containment scores."
-                   if self.current_state_scoring else "Controller failure or 300s simulation timeout "
+                   if self.current_state_scoring else "Controller failure or expiration of the admitted simulation budget "
                    "preserves earned scores and fails unfinished atoms")
                 + (" Placement first requires same-stamp geometric proximity to its source-bound support surface "
                    "(default 5mm; not a measured contact force), then distance tiers 5/8/10cm earn 100/80/60. "

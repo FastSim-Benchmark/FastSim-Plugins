@@ -1,5 +1,6 @@
 """State-driven Action scoring with arbitrary YAML object names."""
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -134,15 +135,29 @@ def test_navigation_uses_robot_yaml_goal_not_object_region():
                     "robot": "armbot",
                     "solver_profile": "nav",
                     "position": [2, 0],
-                    "yaw": 0,
+                    "yaw": 3.0,
                 },
             },
         }
     )
     tracker = ActionGraphTracker(blueprint, _scene(), _catalog())
-    tracker.update(_snapshot(1, robot_x=0.0))
+    tracker.update(_snapshot(1, robot_x=1.499))
     assert tracker.states["navigate"].status == "active"
-    tracker.update(_snapshot(2, robot_x=2.0))
+    tracker.update(_snapshot(2, robot_x=1.5))
+    assert tracker.states["navigate"].score == 100
+
+    catalog = _catalog()
+    names = ("joint_mobile_forward", "joint_mobile_side", "joint_mobile_yaw")
+    catalog.articulations[0].joints += tuple(
+        SimpleNamespace(authored_name=name, joint_id=name, position_unit=unit,
+                        joint_type=kind, child_link_id=f"base-{index}")
+        for index, (name, unit, kind) in enumerate(zip(names, ("m", "m", "rad"),
+                                                       ("prismatic", "prismatic", "revolute")))
+    )
+    tracker = ActionGraphTracker(blueprint, _scene(), catalog)
+    snapshot = _snapshot(1)
+    tracker.update(replace(snapshot, joints=(*snapshot.joints,
+        JointFact("robots.armbot", names[0], 1.5, "m"), JointFact("robots.armbot", names[1], 0.0, "m"))))
     assert tracker.states["navigate"].score == 100
 
 
