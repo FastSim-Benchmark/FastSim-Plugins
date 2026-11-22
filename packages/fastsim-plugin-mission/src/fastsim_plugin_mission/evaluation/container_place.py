@@ -31,6 +31,11 @@ def validate(region):
     if region.get('projection_policy'):
         if region['projection_policy'] != 'gravity_xy_and_floor_height/1':
             raise ValueError('Unsupported container projection policy')
+        policy = region.get('receiving_floor_policy', 'lowest_collision_point/1')
+        if policy not in {'lowest_collision_point/1', 'open_wire_rack_root_height/1'}:
+            raise ValueError('Unsupported receiving floor policy')
+        if policy == 'open_wire_rack_root_height/1' and region.get('provenance', {}).get('receiver_type') != 'open_wire_rack':
+            raise ValueError('Open-wire-rack height requires an explicitly authored rack receiver')
         for name in ('below_floor_tolerance_m',):
             value=region.get(name)
             if type(value) not in (int,float) or not math.isfinite(value) or value < 0:
@@ -117,17 +122,22 @@ def measure(atom,state,snapshot,values):
             # vertical envelope. Do not mistake its walls' lowest bound for a
             # precise contact plane, nor impose a new arbitrary 5cm gap gate.
             max_gap=float(corners[:,2].max()-floor)+region['below_floor_tolerance_m']
-            height_ok=-region['below_floor_tolerance_m'] <= gap <= max_gap
+            tolerance = region['below_floor_tolerance_m']
+            floor_policy = region.get('receiving_floor_policy', 'lowest_collision_point/1')
+            vertical_reference = (float(obj.xyz_m[2])-floor
+                                  if floor_policy == 'open_wire_rack_root_height/1' else gap)
+            height_ok = -tolerance <= vertical_reference <= max_gap
             enough=fraction > .5 if threshold == .5 else fraction >= threshold
             passed=bool(root_inside and enough and height_ok)
-            reason=(None if passed else 'object_below_container_floor' if gap < -region['below_floor_tolerance_m']
-                    else 'object_above_container_receiving_height' if gap > max_gap
+            reason=(None if passed else 'object_below_container_floor' if vertical_reference < -tolerance
+                    else 'object_above_container_receiving_height' if vertical_reference > max_gap
                     else 'object_projection_not_inside_container')
             evidence.update(validity='valid',passed=passed,reason=reason,inside_fraction=fraction,
                 required_inside_fraction=threshold,inside_comparison='greater' if threshold == .5 else 'greater_equal',
                 projection_policy=region['projection_policy'],projection_frame='world_XY_along_gravity',
                 root_projection_inside=root_inside,receiving_floor_world_z_m=floor,object_bottom_world_z_m=bottom,
-                bottom_to_floor_m=gap,below_floor_tolerance_m=region['below_floor_tolerance_m'],max_floor_gap_m=max_gap,
+                bottom_to_floor_m=gap,below_floor_tolerance_m=tolerance,max_floor_gap_m=max_gap,
+                receiving_floor_policy=floor_policy,root_to_floor_m=float(obj.xyz_m[2])-floor,
                 orientation_is_a_gate=False)
             for key in (() if atom.get('placement_policy') in {'controlled_container_distance/2', 'controlled_container_level_distance/3', 'controlled_container_level_distance/4'} else ('position','place_region')):
                 if key in output:
