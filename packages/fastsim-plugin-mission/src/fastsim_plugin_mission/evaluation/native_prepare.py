@@ -67,6 +67,22 @@ def prepare_specification(source, project, output, *, sample_id, source_uri, dur
                 raw, specification['atoms'], source=source, project=project)
     if coffee_regions:
         specification.setdefault('provenance',{})['compiled_coffee_regions']=coffee_regions
+    return _write_specification(output, specification, receipts)
+
+
+def prepare_cross_room_specification(source, project, output, *, profile, sample_id, source_uri, duration_s,
+                                    asset_library=None, source_resource_base=None):
+    """Resolve 3b or 3e physical scoring from one immutable production YAML."""
+    from .cross_room import compile_cross_room
+    source = Path(source)
+    specification, receipts = compile_cross_room(yaml.safe_load(source.read_text()), profile, source=source,
+        project=str(project), sample_id=sample_id, source_uri=source_uri, duration_s=duration_s,
+        asset_library=Path(asset_library) if asset_library else None,
+        source_resource_base=Path(source_resource_base) if source_resource_base else None)
+    return _write_specification(Path(output), specification, receipts)
+
+
+def _write_specification(output, specification, receipts):
     output.parent.mkdir(parents=True,exist_ok=True)
     data=json.dumps(specification,ensure_ascii=False,indent=2).encode();output.write_bytes(data)
     output.with_name(output.name.replace('.specification.json','.semantic-receipts.json') if output.name.endswith('.specification.json') else output.stem+'.semantic-receipts.json').write_text(json.dumps(receipts,indent=2))
