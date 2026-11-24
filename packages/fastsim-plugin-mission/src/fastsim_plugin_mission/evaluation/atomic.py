@@ -719,13 +719,17 @@ class AtomicEvaluator:
             passed = metrics.get("passed") is True
             score = 100.0 if passed else 0.0 if final and complete else None
             status = "completed" if passed else "failed" if final and complete else "pending"
-            detail = dict(rule={k: state["coffee"].atom[k] for k in (
-                "press_threshold_m", "plateau_hold_s", "min_growth_particles")},
-                completion_ready=metrics.get("completion_ready", False),
-                completion_gate="physical_press_then_positive_cup_growth_then_no_growth_plateau",
-                success_basis="physical_button_press_without_rebound",
-                fluid_entity_id=atom["fluid_entity_id"],
-                cup_region_provenance=atom["cup_region"].get("provenance"))
+            from .coffee import BUTTON_ONLY, FLUID_LIFECYCLE
+
+            gate = atom.get("coffee_completion_policy", FLUID_LIFECYCLE)
+            rule_keys = ("press_threshold_m", "press_direction") if gate == BUTTON_ONLY else (
+                "press_threshold_m", "plateau_hold_s", "min_growth_particles")
+            detail = dict(rule={k: state["coffee"].atom[k] for k in rule_keys},
+                completion_ready=metrics.get("completion_ready", False), completion_gate=gate,
+                success_basis="physical_button_press_without_rebound")
+            if gate != BUTTON_ONLY:
+                detail.update(fluid_entity_id=atom["fluid_entity_id"],
+                              cup_region_provenance=atom["cup_region"].get("provenance"))
             reason = None if passed else metrics.get("reason", "physical_button_not_pressed")
         elif kind == "button":
             metrics = state["button_reading"]

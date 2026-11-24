@@ -16,6 +16,9 @@ import numpy as np
 
 from .models import EvaluationError, EvaluationReadError, FluidContainmentFact, PoseFact
 
+BUTTON_ONLY = "physical_button_press"
+FLUID_LIFECYCLE = "physical_press_then_positive_cup_growth_then_no_growth_plateau"
+
 PARTICLE_SAMPLE_NOT_DUE = "particle_sample_not_at_scene_stamp"
 
 
@@ -65,6 +68,8 @@ def validate_atom(atom):
     result["press_direction"] = result.get("press_direction", 1)
     if type(result["press_direction"]) is not int or result["press_direction"] not in {-1, 1}:
         raise ValueError("press_direction must be an exact integer +1 or -1")
+    if result.get("coffee_completion_policy", FLUID_LIFECYCLE) not in (BUTTON_ONLY, FLUID_LIFECYCLE):
+        raise ValueError("Unsupported coffee completion policy")
     result["plateau_hold_s"] = _positive(result.get("plateau_hold_s", 1.), "plateau_hold_s")
     result["min_growth_particles"] = result.get("min_growth_particles", 1)
     if type(result["min_growth_particles"]) is not int or result["min_growth_particles"] < 1:
@@ -309,6 +314,7 @@ class CoffeeDetector:
                   for j in art.joints if atom["joint_id"] in (j.joint_id, j.authored_name)]
         if len(joints) != 1 or joints[0].joint_type != "prismatic" or joints[0].position_unit != "m":
             raise ValueError("Coffee button requires a unique physical prismatic joint")
+        self.completion_policy = self.atom.get("coffee_completion_policy", FLUID_LIFECYCLE)
         self.joint_id = joints[0].joint_id
         self.baseline = None
         self.peak = 0.
@@ -335,6 +341,17 @@ class CoffeeDetector:
             if self.pressed_at is None and self.peak >= self.atom["press_threshold_m"]:
                 self.pressed_at = now
                 self.count_at_press = self.previous_count
+        if self.completion_policy == BUTTON_ONLY:
+            passed = self.pressed_at is not None
+            self.last_result = dict(
+                passed=passed, button_evidence_valid=button_valid,
+                reason=None if passed else "awaiting_physical_button_press" if button_valid else "button_joint_unavailable",
+                joint_id=self.joint_id, joint_position_m=value, baseline_m=self.baseline,
+                peak_displacement_m=self.peak, press_threshold_m=self.atom["press_threshold_m"],
+                press_direction=self.atom["press_direction"], pressed_at_sim_time_s=self.pressed_at,
+                rebound_required=False, completion_ready=passed, completion_gate=BUTTON_ONLY,
+            )
+            return self.last_result
         fact = next((f for f in snapshot.fluid_containments
                      if (f.fluid_entity_id, f.container_entity_id)
                      == (self.atom["fluid_entity_id"], self.atom["object_entity_id"])), None)
@@ -384,6 +401,6 @@ class CoffeeDetector:
             fluid_evidence=(dict(particle_count=fact.particle_count, positions_sha256=fact.positions_sha256,
                                  positions_encoding="f32le-xyz", source="render.state.capture")
                             if fact is not None and not fluid_error else None),
-            completion_gate="physical_press_then_positive_cup_growth_then_no_growth_plateau",
+            completion_gate=FLUID_LIFECYCLE,
         )
         return self.last_result

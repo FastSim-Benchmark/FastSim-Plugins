@@ -55,11 +55,13 @@ class AtomicEvaluationObserver:
         atomic_bytes(self.output / "scene-catalog.json", encode_catalog(catalog).encode())
         self.engine = AtomicEvaluator(dict(self.config["specification"]), catalog)
         self.source = SceneQueryEvaluationSource(scene, expected_run_id=context.run_id)
-        if any(a.get("kind") == "coffee" for a in self.config["specification"]["atoms"]):
-            from .coffee import CoffeeSnapshotSource
+        from .coffee import BUTTON_ONLY, CoffeeSnapshotSource
 
+        fluid_atoms = [atom for atom in self.config["specification"]["atoms"]
+                       if atom.get("kind") == "coffee" and atom.get("coffee_completion_policy") != BUTTON_ONLY]
+        if fluid_atoms:
             self.source = CoffeeSnapshotSource(
-                self.source, context.services.require("render.state.capture"), self.config["specification"]["atoms"],
+                self.source, context.services.require("render.state.capture"), fluid_atoms,
                 rate_hz=float(self.config.get("capture_hz", 10)),
             )
         if any(requires_surface(a) for a in self.config["specification"]["atoms"]):

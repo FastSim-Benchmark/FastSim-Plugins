@@ -2,7 +2,7 @@
 from copy import deepcopy
 
 from .atomic_spec import compile_spec
-from .coffee import compile_cup_region
+from .coffee import BUTTON_ONLY, compile_cup_region
 from .container_place import POLICY
 from .cross_room_receivers import compile_receiving_regions
 from .native_binding import semantic_inputs
@@ -30,6 +30,7 @@ def _coffee_profile(raw, source, project, asset_library):
     semantic = dict(id=_COFFEE[3], kind='coffee', label='按键接咖啡', entity_id=trigger['entity_id'],
                     joint_id=trigger['joint_id'], object_entity_id=cup, fluid_entity_id=rule['action']['request']['fluid_id'],
                     press_threshold_m=trigger['threshold'], press_direction=trigger['direction'],
+                    coffee_completion_policy=BUTTON_ONLY,
                     plateau_hold_s=1., min_growth_particles=1, source_nodes=list(_COFFEE_BUTTON),
                     cup_region=compile_cup_region(raw, project=project, source_path=source,
                                                    cup_entity_id=cup, asset_library=asset_library))
