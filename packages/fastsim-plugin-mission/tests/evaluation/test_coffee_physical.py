@@ -103,6 +103,18 @@ def test_button_scores_without_rebound_and_never_inherits_a_dry_plateau():
         assert result["completion_ready"] is False
 
 
+def test_button_only_lifecycle_completes_without_any_particle_evidence():
+    a = dict(atom(), coffee_completion_policy="physical_button_press")
+    spec = dict(sample_id="sample", expected_duration_s=300., parser="test", atoms=[a], provenance={})
+    engine = AtomicEvaluator(spec, catalog())
+    engine.update(snapshot())
+    under_threshold = engine.update(snapshot(.1, press=.0001))
+    assert under_threshold["actions"]["coffee"]["status"] == "pending"
+    pressed = engine.update(snapshot(.2, press=.0003))
+    assert pressed["actions"]["coffee"]["score"] == 100
+    assert physical_completion(spec, pressed["actions"], require_lifecycle_ready=True)
+
+
 def test_positive_growth_then_full_observed_plateau_is_required():
     detector = CoffeeDetector(atom(), catalog())
     detector.update(snapshot())
