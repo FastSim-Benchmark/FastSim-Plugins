@@ -35,3 +35,9 @@ def test_first_result_exports_before_remaining_specs_are_prepared(tmp_path,monke
  assert admitted==[case]
  assert (folder/'dashboard-export.json').is_file()
  assert (folder/'dashboard.html').is_file()
+def test_plain_checkpoint_evaluation_is_visible_at_its_direct_rollout_path(tmp_path):
+    from fastsim_plugin_mission.evaluation.native_rollout import find_rollout
+
+    rollout = tmp_path / 'rollout'
+    rollout.mkdir()
+    assert find_rollout(tmp_path) == rollout
