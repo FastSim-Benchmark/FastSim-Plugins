@@ -6,7 +6,7 @@ from dataclasses import asdict
 from fastsim_plugin_mission.evaluation.config import EvaluationProgram
 from fastsim_plugin_mission.evaluation.engine import evaluate_all
 from fastsim_plugin_mission.evaluation.grasp_motion import (
-    BOTTOM_LIFT_POLICY, LIFT_POLICIES, GraspMotionConfig, GraspMotionDetector,
+    BOTTOM_LIFT_POLICY, LIFT_POLICIES, GraspMotionConfig, GraspMotionDetector, StableGripperTransport,
 )
 from fastsim_plugin_mission.evaluation.stages import StageTracker
 
@@ -216,6 +216,8 @@ class AtomicEvaluator:
                         atom["object_entity_id"], atom["robot_entity_id"], links[0].link_id, **rule
                     ), lift_only=policy in ("lift_once/1", BOTTOM_LIFT_POLICY), bottom_points=points
                 )
+                if atom.get("grasp_transport_evidence"):
+                    state["transport_detector"] = StableGripperTransport(atom["grasp_transport_evidence"])
                 continue
             if atom["kind"] == "place":
                 if atom.get("goal_reference_entity_id"):
@@ -346,6 +348,7 @@ class AtomicEvaluator:
             import math
 
             watch["available"] = value is not None and math.isfinite(value)
+            watch["position_m"] = value
             if not watch["available"]:
                 watch["opening_since_s"] = None
                 watch["last_observed_time_s"] = None
@@ -371,6 +374,8 @@ class AtomicEvaluator:
                     if previous_place and self.states[previous_place]['completion'] is None:
                         continue
                     if not watch['closed']:
+                        if state.get('transport_detector'):
+                            state['transport_detector'].reference = None
                         if state.get('observed_grasp_attempt') is not None:
                             state['attempt_ended'] = True
                         continue
@@ -442,6 +447,12 @@ class AtomicEvaluator:
             elif atom["kind"] == "grasp":
                 detector = state["detector"]
                 reading = detector.update(snapshot)
+                transport = state.get("transport_detector")
+                if transport and not reading.get("passed") and detector.initial_object_position is not None:
+                    verified_transport = transport.update(snapshot, detector, self.gripper_attempts[state["attempt_identity"]])
+                    if verified_transport:
+                        detector.state = 'passed'
+                        detector.last_result = reading = verified_transport
                 if state["completion"] is None and reading.get("reason") in {
                     "required_pose_unavailable",
                     "nonfinite_pose",

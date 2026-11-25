@@ -91,6 +91,58 @@ def _rotation_distance(a, b):
     return 2.0 * math.acos(dot)
 
 
+class StableGripperTransport:
+    """Confirm a carton transported rigidly inside a partially closed jaw."""
+
+    def __init__(self, rule):
+        self.rule = rule
+        self.reference = None
+        self.previous_time = None
+
+    def update(self, snapshot, detector, jaw):
+        cfg = detector.config
+        obj = detector._pose(snapshot, cfg.object_entity_id, None)
+        hand = detector._pose(snapshot, cfg.gripper_entity_id, cfg.gripper_link_id)
+        relative = _relative(hand, obj) if obj is not None and hand is not None else None
+        now = snapshot.evidence.sim_time_s
+        rule = self.rule
+        if (relative is None or not jaw['available'] or not jaw['closed']
+                or jaw['position_m'] is None or jaw['close_position_m'] is None):
+            self.reference = None
+            return None
+        opening = jaw['open_position_m']
+        closing = jaw['close_position_m']
+        width = abs(closing-opening)
+        clamped = (jaw['position_m']-opening)/(closing-opening)
+        tcp_distance = math.dist(relative[0],rule['tcp_from_owner_m'])
+        if (not math.isfinite(tcp_distance) or tcp_distance > rule['tcp_radius_m']
+                or not jaw['tolerance_m'] <= clamped*width <= width-jaw['tolerance_m']):
+            self.reference = None
+            return None
+        if self.previous_time is not None and now-self.previous_time > cfg.max_gap_s+1e-9:
+            self.reference = None
+        self.previous_time = now
+        if self.reference is not None:
+            start, object_xyz, hand_xyz, previous = self.reference
+            drift_m = math.dist(relative[0],previous[0])
+            drift_rad = _rotation_distance(relative[1],previous[1])
+            if drift_m > rule['max_drift_m'] or drift_rad > rule['max_drift_rad']:
+                self.reference = None
+        if self.reference is None:
+            self.reference = now,obj.xyz_m,hand.xyz_m,relative
+            return None
+        distance = math.dist(object_xyz[:2],obj.xyz_m[:2])
+        hand_distance = math.dist(hand_xyz[:2],hand.xyz_m[:2])
+        if min(distance,hand_distance) < rule['horizontal_travel_m'] or now-start+1e-9 < cfg.stability_duration_s:
+            return None
+        return dict(state='passed', passed=True, evidence_mode='stable_clamped_transport',
+                    transport_start_s=start, verify_elapsed_s=now-start, horizontal_travel_m=distance,
+                    hand_horizontal_travel_m=hand_distance, relative_position_error_m=drift_m,
+                    relative_rotation_error_rad=drift_rad, tcp_distance_m=tcp_distance,
+                    jaw_position_m=jaw['position_m'], lift_m=detector.lift_m(obj),
+                    minimum_lift_m=cfg.minimum_lift_m)
+
+
 class GraspMotionDetector:
     """Observe object translation followed by stable relative pose."""
 
