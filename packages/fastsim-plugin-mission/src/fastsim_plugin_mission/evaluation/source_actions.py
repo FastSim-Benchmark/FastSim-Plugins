@@ -57,7 +57,7 @@ def source_order(task, *, robot_bindings=None, gripper_joints=()):
     return nodes, ordered_action_nodes(task, robot_bindings=robot_bindings, gripper_joints=gripper_joints)
 
 
-def semantic_audit(source, atoms):
+def semantic_audit(source, atoms, *, through_action=None):
     settings = semantic_settings(source)
     from .source_control_dag import declared_gripper_joints
 
@@ -65,6 +65,11 @@ def semantic_audit(source, atoms):
                                 robot_bindings=source.get("plugins", {}).get("mission", {}).get("bindings", {}),
                                 gripper_joints=declared_gripper_joints(source))
     rows = []
+    excluded = set()
+    if through_action is not None:
+        if through_action not in order:
+            raise ValueError("Evaluation action cutoff is not reachable in the source")
+        excluded = set(order[order.index(through_action) + 1:])
     auxiliary = settings.get("auxiliary_nodes", [])
     if not isinstance(auxiliary, list) or any(not isinstance(k, str) or k not in nodes for k in auxiliary):
         raise ValueError("evaluation.auxiliary_nodes must reference existing source Action nodes")
@@ -75,6 +80,13 @@ def semantic_audit(source, atoms):
         action_type = ActionType(node["action"]["type"])
         get_action_definition(action_type)
         uses = [a for a in atoms if key in a.get("source_nodes", [])]
+        if key in excluded:
+            if uses:
+                raise ValueError("Evaluation atom crosses the declared source cutoff: " + key)
+            rows.append(dict(node_id=key, action_type=action_type.value, source_pointer=pointer,
+                             disposition="outside_evaluation_scope", atomic_ids=[],
+                             reason="authored action follows the benchmark cutoff"))
+            continue
         if uses:
             rows.append(
                 dict(

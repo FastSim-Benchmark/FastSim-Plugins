@@ -387,6 +387,9 @@ def parse_document(raw, robot_manifests, *, place_overrides=None):
         if atom["kind"] == "button":
             if not atom.get("entity_id") or not atom.get("joint_id"):
                 raise ValueError("Button atom requires an explicit articulation and joint")
+            atom.setdefault("require_rebound", True)
+            if type(atom["require_rebound"]) is not bool:
+                raise ValueError("Button rebound policy must be boolean")
             atom.setdefault("press_threshold_m", 0.0002)
             atom.setdefault("rebound_threshold_m", 0.00005)
             for field in ("press_threshold_m", "rebound_threshold_m"):
@@ -609,4 +612,18 @@ def compile_spec(
             simulation_time_limit="preserve_completed_atoms_and_settle_unfinished_atoms_as_failed",
         ),
     )
+    if "scene019_profile" in evaluation:
+        from .scene019_3d import LAST_ACTION_NODE, LEGACY_PROFILE, PROFILE
+        from .source_actions import semantic_audit
+        from .time_budget import simulation_duration_cap_s
+
+        scene = raw.get("scenario", {}).get("scene", {})
+        environment = scene.get("environment", {}).get("use", "")
+        if evaluation["scene019_profile"] not in {LEGACY_PROFILE, PROFILE} or environment.split("@")[0] != "scene://milk22/scene019":
+            raise ValueError("Invalid Scene019 profile or source scene")
+        spec["scene019_profile"] = evaluation["scene019_profile"]
+        spec["max_sim_duration_s"] = simulation_duration_cap_s(spec)
+        spec["evaluation_deadline_s"] = min(float(duration_s), spec["max_sim_duration_s"])
+        spec["source_action_audit"] = semantic_audit(raw, spec["atoms"], through_action=LAST_ACTION_NODE)
+        spec["provenance"]["source_motion_range"] = [0, 99]
     return spec
