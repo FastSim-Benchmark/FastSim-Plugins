@@ -236,10 +236,15 @@ def model_selection(args, repository: Path) -> tuple[dict, dict]:
 
 
 def fetch_source(client, row: dict, order: int, directory: Path) -> dict:
-    bucket, key = s3_key(row["uri"])
-    response = client.get_object(Bucket=bucket, Key=key, IfMatch=row["etag"])
-    with response["Body"] as body:
-        data = body.read()
+    if "cache_file" in row:
+        data = Path(row["cache_file"]).read_bytes()
+        metadata = dict(transport="verified-source-cache")
+    else:
+        bucket, key = s3_key(row["uri"])
+        response = client.get_object(Bucket=bucket, Key=key, IfMatch=row["etag"])
+        with response["Body"] as body:
+            data = body.read()
+        metadata = dict(etag=response["ETag"])
     actual = digest(data)
     if len(data) != row["bytes"] or row.get("sha256") not in {None, actual}:
         raise ValueError("Selected source YAML size or SHA256 mismatch")
@@ -253,7 +258,7 @@ def fetch_source(client, row: dict, order: int, directory: Path) -> dict:
     with destination.open("xb") as stream:
         stream.write(data)
     return dict(draw_order=order, uri=row["uri"], sha256=actual, bytes=len(data),
-                etag=response["ETag"], local=f"sources/{order:03d}.yaml", source_bytes_modified=False)
+                local=f"sources/{order:03d}.yaml", source_bytes_modified=False, **metadata)
 
 
 def generate(args, *, client=None) -> Path:
@@ -262,7 +267,6 @@ def generate(args, *, client=None) -> Path:
     if bundle.exists():
         raise ValueError("Bundle already exists; frozen selections are never overwritten. Choose a new directory")
     repository = args.repository_root.expanduser().resolve()
-    model, selection = model_selection(args, repository)
     if args.data_service:
         if not args.asset_library.strip() or args.asset_library.startswith(("/", "s3:", "file:")):
             raise ValueError("--asset-library must be a cloud Data Service library ID in service mode")
@@ -292,6 +296,8 @@ def generate(args, *, client=None) -> Path:
         raise ValueError("Native, SDK and dashboard ports must differ")
     if any(not 1 <= p <= 65535 for p in (args.native_port, args.sdk_port, args.dashboard_port)):
         raise ValueError("Ports must be in 1..65535")
+    if args.checkpoint_cache is None:
+        raise ValueError("A worker checkpoint cache is required")
     checkpoint = args.checkpoint_cache.expanduser().resolve()
     if not checkpoint.is_dir():
         raise ValueError("Checkpoint cache is unavailable; materialize original model files before generation")
@@ -300,7 +306,11 @@ def generate(args, *, client=None) -> Path:
             raise ValueError(f"Worker {field} is unavailable")
     if not args.ik_config_directory.expanduser().is_dir():
         raise ValueError("Worker IK config directory is unavailable")
-    client = client or make_client(args)
+    cache = args.source_cache
+    if cache and not args.source_list:
+        raise ValueError("--source-cache requires an explicit SHA256-pinned source list")
+    if cache is None:
+        client = client or make_client(args)
     if args.source_prefix:
         if args.count is None:
             raise ValueError("--source-prefix requires an explicit --count")
@@ -311,12 +321,18 @@ def generate(args, *, client=None) -> Path:
     selected = select(population, count, args.seed, args.task, explicit_list=args.source_list is not None)
     # Resolve identity metadata, then freeze before GET or parsing selected YAML.
     for row in selected:
-        if "etag" not in row:
+        if cache is not None:
+            if not row.get("sha256"):
+                raise ValueError("Every cached source must declare its production SHA256")
+            candidate = cache / row["sha256"]
+            row.update(cache_file=str(candidate.resolve()), bytes=candidate.stat().st_size)
+        elif "etag" not in row:
             bucket, key = s3_key(row["uri"])
             head = client.head_object(Bucket=bucket, Key=key)
             row.update(bytes=head["ContentLength"], etag=head["ETag"],
                        last_modified=head["LastModified"].isoformat())
-    bundle.mkdir(parents=True, exist_ok=True)
+    bundle.mkdir(parents=True, exist_ok=False)
+    model, selection = model_selection(args, repository)
     (bundle / "sources").mkdir()
     if "entry_projection" in model:
         entry = bundle / "model.rpl.yaml"
@@ -432,6 +448,7 @@ def parser() -> argparse.ArgumentParser:
     sources = result.add_mutually_exclusive_group(required=True)
     sources.add_argument("--source-list", type=Path, help="JSON/YAML sources list, or text URI [SHA256] per line")
     sources.add_argument("--source-prefix", help="Explicit OSS directory; no task has an implicit source prefix")
+    result.add_argument("--source-cache", type=Path, help="Worker cache of original test YAML bytes named by production SHA256")
     result.add_argument("--count", type=int, help="Required for prefix; a full explicit list preserves its order")
     result.add_argument("--seed", type=int, default=20261023, help="Sampling seed; model seed stays in its RPL entry")
     result.add_argument("--repository-root", type=Path, required=True, help="Installed RPL checkout with synced repos/FastSim-Plugins")

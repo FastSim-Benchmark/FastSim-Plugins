@@ -379,6 +379,11 @@ class ManagedRPLRuntime:
 
     def _environment(self, kind):
         env = dict(os.environ)
+        # The simulator's import paths can include binary extensions built for
+        # another Python ABI. Model-specific paths must be declared explicitly.
+        if kind == "model":
+            env.pop("PYTHONPATH", None)
+            env.pop("PYTHONHOME", None)
         for values in (self.settings.get("environment", {}), self.settings.get(kind+"_environment", {})):
             if not isinstance(values, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in values.items()):
                 raise ValueError("RPL environment machine bindings must contain string values")

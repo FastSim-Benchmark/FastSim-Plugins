@@ -211,3 +211,23 @@ def test_auto_discovery_refuses_unknown_or_ambiguous_inputs_before_transfer(disc
         cloud_batch.generate(args, client=client)
     assert calls == []
     assert client.reads == []
+
+
+def test_pinned_source_cache_retains_oss_identity_and_checks_bytes(setup):
+    args, client = setup
+    expected = hashlib.sha256(client.data).hexdigest()
+    args.source_cache = args.source_list.parent / "source-cache"
+    args.source_cache.mkdir()
+    source = args.source_cache / expected
+    source.write_bytes(client.data)
+    args.source_list.write_text(f"s3://source/operator-choice.yaml {expected}\n")
+    cloud_batch.generate(args, client=client)
+    manifest = json.loads((args.bundle_directory / "sources.json").read_text())
+    row, = manifest["files"]
+    assert (row["uri"], row["sha256"], row["transport"]) == (
+        "s3://source/operator-choice.yaml", expected, "verified-source-cache")
+    assert not client.reads
+    args.bundle_directory = args.bundle_directory.with_name("new-bundle")
+    source.write_bytes(client.data.replace(b"fastsim/2", b"fastsim/3"))
+    with pytest.raises(ValueError, match="SHA256 mismatch"):
+        cloud_batch.generate(args, client=client)
