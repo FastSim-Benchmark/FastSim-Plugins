@@ -11,7 +11,7 @@ import math
 SCHEMA = "mission-evaluation-relations/1"
 PAYLOAD_MINIMUM_CLEARANCE_M = .01
 _TOP = {"schema", "activations", "unordered_object_groups"}
-_GATE = {"all_of", "any_of", "payload_grasp", "require_reentry", "require_xy_departure", "payload_minimum_clearance_m"}
+_GATE = {"all_of", "any_of", "payload_grasp", "require_reentry", "require_xy_departure", "payload_minimum_clearance_m", "require_departure_from"}
 
 
 def _ids(value, field, atoms, *, allow_empty=True):
@@ -61,6 +61,14 @@ def _normalize(spec, config):
             if gate.get("require_reentry") is not True or type(gate["require_xy_departure"]) is not bool:
                 raise ValueError("XY departure requires an enabled reentry gate: " + key)
             normalized["require_xy_departure"] = gate["require_xy_departure"]
+        if "require_departure_from" in gate:
+            prior = gate["require_departure_from"]
+            if (atom["kind"] != "navigation" or gate.get("require_xy_departure") is not True
+                    or type(prior) is not str or prior not in normalized["all_of"]
+                    or atoms[prior]["kind"] != "navigation"
+                    or atom.get("robot_entity_id") != atoms[prior].get("robot_entity_id")):
+                raise ValueError("Departure requires a same-robot predecessor navigation: " + key)
+            normalized["require_departure_from"] = prior
         gates[key] = normalized
     groups = config.get("unordered_object_groups", [])
     if not isinstance(groups, list):
@@ -285,6 +293,11 @@ class RelationshipGate:
             reason = "awaiting_corresponding_payload"
             if complete(payload) and (obj is None or hand is None):
                 state["errors"].add("navigation_payload_pose_unavailable")
+        if ready and gate.get("require_departure_from"):
+            predecessor = states[gate["require_departure_from"]]
+            arrival = predecessor["completion"]["metrics"]
+            state["required_departure_goal"] = (tuple(arrival["goal_xy_yaw"][:2]),
+                                                 arrival["position_tolerance_m"])
         if ready:
             state["relationship_activated"] = True
         else:
@@ -307,6 +320,11 @@ class RelationshipGate:
         at_goal = reading.get("state") == "at_goal"
         departed = (reading["distance_m"] > reading["position_tolerance_m"]
                     if gate.get("require_xy_departure") else not at_goal)
+        prior_goal = state.get("required_departure_goal")
+        if prior_goal is not None:
+            # Require a physical sample outside both circles after the stage
+            # gates activate. An overlap is one visit, not two arrivals.
+            departed = departed and math.dist(reading["actual_xy_yaw"][:2], prior_goal[0]) > prior_goal[1]
         if key not in self.arrivals:
             self.arrivals[key] = departed
         if departed:
@@ -314,6 +332,10 @@ class RelationshipGate:
         if not self.arrivals[key]:
             state["navigation"].stable_since = None
             reading = dict(reading, passed=False, state="waiting_for_departure",
-                           stable_s=0.0, reason="new_stage_requires_distinct_goal_entry")
+                           stable_s=0.0, reason=("awaiting_departure_from_both_navigation_zones"
+                                               if prior_goal is not None else "new_stage_requires_distinct_goal_entry"))
+            if prior_goal is not None:
+                reading["departure_from_xy"] = prior_goal[0]
+                reading["departure_radius_m"] = prior_goal[1]
             state["navigation"].last_result = reading
         return reading

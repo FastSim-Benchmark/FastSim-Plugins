@@ -436,13 +436,14 @@ class AtomicEvaluator:
                     rebound = state["button_peak"] - displacement
                     state["button_reading"] = dict(
                         passed=state["button_peak"] >= atom["press_threshold_m"]
-                        and rebound >= atom["rebound_threshold_m"],
+                        and (not atom.get("require_rebound", True) or rebound >= atom["rebound_threshold_m"]),
                         joint_position_m=value,
                         displacement_m=displacement,
                         peak_displacement_m=state["button_peak"],
                         rebound_m=rebound,
                         press_threshold_m=atom["press_threshold_m"],
                         rebound_threshold_m=atom["rebound_threshold_m"],
+                        require_rebound=atom.get("require_rebound", True),
                     )
             elif atom["kind"] == "grasp":
                 detector = state["detector"]
@@ -748,7 +749,8 @@ class AtomicEvaluator:
             score = 100.0 if passed else 0.0 if final and complete else None
             status = "completed" if passed else "failed" if final and complete else "pending"
             detail = dict(rule={k: atom[k] for k in ("press_threshold_m", "rebound_threshold_m")})
-            reason = None if passed else "button_press_and_rebound_not_observed"
+            reason = None if passed else ("button_press_and_rebound_not_observed"
+                                        if atom.get("require_rebound", True) else "button_press_not_observed")
         elif kind == "grasp":
             detector = state["detector"]
             metrics = detector.last_result

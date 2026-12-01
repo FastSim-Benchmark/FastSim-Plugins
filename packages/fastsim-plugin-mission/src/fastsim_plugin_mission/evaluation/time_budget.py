@@ -4,6 +4,14 @@ MAX_SIM_DURATION_S = 300.0
 
 
 def simulation_duration_cap_s(specification):
+    if "scene019_profile" in specification:
+        from .scene019_3d import MAX_SIM_DURATION_S as scene019_cap
+        from .scene019_3d import LEGACY_PROFILE, PROFILE, expected_atom_ids
+
+        ids = [atom["id"] for atom in specification["atoms"]]
+        if specification["scene019_profile"] not in {LEGACY_PROFILE, PROFILE} or len(ids) != len(set(ids)) or set(ids) != expected_atom_ids():
+            raise ValueError("Invalid Scene019 evaluation budget binding")
+        return scene019_cap
     profile = specification.get('single_room_profile')
     if profile is not None:
         from .single_room import ATOM_IDS, LONG_BUDGETS_S, MODEL_PROFILES, PROFILE_VERSION

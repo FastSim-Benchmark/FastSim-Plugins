@@ -154,3 +154,17 @@ def test_source_unified_compiler_preserves_explicit_relation_contract():
  spec=compile_spec(raw,sample_id='unordered',duration_s=10,robot_manifests={'robots.unit':robot})
  assert spec['relationships']['unordered_object_groups']==[ids]
  assert all('gripper_attempt' not in a for a in spec['atoms'] if a['kind']=='grasp')
+
+
+def test_scene019_overlapping_visits_require_departure_from_both_zones():
+    spec = compile([nav('prior', 0), nav('next', .2)], {
+        'next': {'all_of': ['prior'], 'require_reentry': True,
+                 'require_xy_departure': True, 'require_departure_from': 'prior'}})
+    evaluator = AtomicEvaluator(spec, catalog())
+    for t, x in [(0, 0), (.1, 0), (.2, .4), (.3, .2), (.4, .2)]:
+        evaluator.update(point(t, x))
+    assert evaluator.states['prior']['completion']
+    assert evaluator.states['next']['completion'] is None
+    for t, x in [(.5, .8), (.6, .2), (.8, .2)]:
+        evaluator.update(point(t, x))
+    assert evaluator.states['next']['completion'] is not None
