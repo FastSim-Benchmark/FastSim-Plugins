@@ -59,4 +59,4 @@ components:
         sha256: 59b43c6aff36077e530cffd19eb07b61cd19baf252a8755b581fbe39ed28dd79
       0.1.18:
         manifest: configured-sdk.yaml
-        sha256: 87e504b113a527b5992ec052c38252d32f85376c2f875c858edec7c5b4a6033b
+        sha256: aed7025d70e6c3dc248590418fe3465a359c742a7e494430e8cd1afc188599fc

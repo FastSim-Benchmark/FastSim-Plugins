@@ -63,7 +63,7 @@ components:
         sha256: b097f4c40932b4f923263f40122af9a6ef6925175b3dea63e1d6c1470dba445b
       0.1.20:
         manifest: ../evaluation/catalog/configured-sdk.yaml
-        sha256: c60a5266f8009031f6053561de1a29115ff046a13967bb512a589467fc6e1d18
+        sha256: aed7025d70e6c3dc248590418fe3465a359c742a7e494430e8cd1afc188599fc
     stable: 0.1.20
   plugin://fastsim/button-fluid-environment:
     releases:
