@@ -456,8 +456,7 @@ phase and is not implied by these package gates.
 
 Author: Hofee <lexhofee@gmail.com>
 
-The package currently uses `LicenseRef-Pending` until the repository license is
-finalized.
+The package is licensed under the MIT License.
 
 
 ## Retained source data in rendered recordings

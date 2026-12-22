@@ -359,7 +359,7 @@ Record 与跨 backend Replay 证据属于集成 backend 验收阶段，不由上
 
 作者：Hofee <lexhofee@gmail.com>
 
-仓库许可证确定前，本包暂用 `LicenseRef-Pending`。
+本包用 `MIT`。
 
 
 ## 回放时合入保留区间的源数据

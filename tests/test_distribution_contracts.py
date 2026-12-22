@@ -235,7 +235,7 @@ def test_runtime_pyproject_has_exact_two_fastsim_entry_points(package: RuntimePa
     project = metadata["project"]
     assert project["name"] == package.distribution
     assert project["version"] == package.version
-    assert project["license"] == "LicenseRef-Pending"
+    assert project["license"] == "MIT"
     assert package.fastsim_requirement in project["dependencies"]
     entry_points = project["entry-points"]
     assert entry_points == {

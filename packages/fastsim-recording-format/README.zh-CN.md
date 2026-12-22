@@ -132,7 +132,7 @@ python -m build
 
 作者：Hofee <lexhofee@gmail.com>
 
-仓库许可证确定前，本包暂用 `LicenseRef-Pending`。
+本包用 `MIT`。
 
 ## 0.3.5 无损记录压缩
 

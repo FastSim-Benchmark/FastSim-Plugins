@@ -66,7 +66,7 @@ def _validate_metadata(
     _record(checks, "metadata.name.exact", project_metadata.get("Name") == distribution_name)
     _record(checks, "metadata.version.exact", project_metadata.get("Version") == "0.1.0")
     _record(checks, "metadata.requires_python.exact", project_metadata.get("Requires-Python") == "<3.13,>=3.11")
-    _record(checks, "metadata.license.exact", license_value == "LicenseRef-Pending", actual=license_value)
+    _record(checks, "metadata.license.exact", license_value == "MIT", actual=license_value)
     _record(
         checks,
         "metadata.author.exact",

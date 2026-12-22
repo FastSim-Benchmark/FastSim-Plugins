@@ -482,5 +482,5 @@ use the same installed discovery and runtime contracts as official packages.
 
 ## License
 
-The repository currently uses `LicenseRef-Pending`. See [LICENSE](LICENSE) before
+The repository currently uses `MIT`. See [LICENSE](LICENSE) before
 copying or redistributing the source.

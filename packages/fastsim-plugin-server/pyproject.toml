@@ -8,7 +8,7 @@ version = "0.8.5"
 description = "Optional HTTP v1 interface for FastSimApplication"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
-license = "LicenseRef-Pending"
+license = "MIT"
 authors = [{ name = "Hofee", email = "lexhofee@gmail.com" }]
 dependencies = [
   "fastsim>=0.1.0a19,<0.2",

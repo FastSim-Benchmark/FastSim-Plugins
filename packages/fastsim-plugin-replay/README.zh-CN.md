@@ -229,7 +229,7 @@ Python 3.11/3.12 Wheel 内容与无仿真 SDK 的隔离安装、
 
 作者：Hofee <lexhofee@gmail.com>
 
-仓库许可证确定前，本包暂用 `LicenseRef-Pending`。
+本包用 `MIT`。
 
 
 ## 回放时合入保留区间的源数据
