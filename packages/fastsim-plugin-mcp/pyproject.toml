@@ -8,7 +8,7 @@ version = "0.2.3"
 description = "Optional MCP stdio gateway for the public FastSim HTTP API"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
-license = "LicenseRef-Pending"
+license = "MIT"
 authors = [{ name = "Hofee", email = "lexhofee@gmail.com" }]
 keywords = ["fastsim", "mcp", "robotics", "simulation"]
 classifiers = [

@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Portable deterministic URDF FK and IK provider for FastSim"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
-license = "LicenseRef-Pending"
+license = "MIT"
 authors = [{ name = "Hofee", email = "lexhofee@gmail.com" }]
 dependencies = [
   "fastsim-kinematics-solver-spi==0.1.0",

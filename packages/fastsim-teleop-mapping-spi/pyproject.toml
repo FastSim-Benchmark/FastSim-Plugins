@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Dependency-light device-to-control-intent mapping SPI for FastSim Teleop"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
-license = "LicenseRef-Pending"
+license = "MIT"
 authors = [{ name = "Hofee", email = "lexhofee@gmail.com" }]
 dependencies = [
   "fastsim-control-source-spi==0.1.0",

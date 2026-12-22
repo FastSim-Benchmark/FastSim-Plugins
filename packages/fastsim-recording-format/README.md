@@ -145,8 +145,7 @@ python -m build
 
 Author: Hofee <lexhofee@gmail.com>
 
-The package currently uses `LicenseRef-Pending` until the repository license is
-finalized.
+The package is licensed under the MI License.
 
 ### Bounded recorder finalization evidence
 

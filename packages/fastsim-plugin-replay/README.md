@@ -328,8 +328,7 @@ The remaining integrated release gate is outside this package checkpoint:
 
 Author: Hofee <lexhofee@gmail.com>
 
-The package currently uses `LicenseRef-Pending` until the repository license is
-finalized.
+The package is licensed under the MIT License.
 
 
 ## Retained source data in rendered recordings

@@ -8,7 +8,7 @@ version = "0.1.3"
 description = "Demand-activated interactive debugging for FastSim"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
-license = "LicenseRef-Pending"
+license = "MIT"
 authors = [{ name = "Hofee", email = "lexhofee@gmail.com" }]
 dependencies = ["fastsim>=0.1.0a15,<0.2"]
 

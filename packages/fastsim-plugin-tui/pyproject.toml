@@ -8,7 +8,7 @@ version = "0.1.2"
 description = "Independent terminal control plane for FastSim HTTP Server"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
-license = "LicenseRef-Pending"
+license = "MIT"
 authors = [{ name = "Hofee", email = "lexhofee@gmail.com" }]
 dependencies = [
   "httpx>=0.27,<1",

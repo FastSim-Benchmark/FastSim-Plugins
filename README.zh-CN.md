@@ -451,4 +451,4 @@ python tools/test_non_mission.py --package 'fastsim-plugin-*' -- -k camera
 
 ## 许可证
 
-仓库当前使用 `LicenseRef-Pending`。复制或再分发源码前请阅读 [LICENSE](LICENSE)。
+仓库当前使用 `MIT`。复制或再分发源码前请阅读 [LICENSE](LICENSE)。
